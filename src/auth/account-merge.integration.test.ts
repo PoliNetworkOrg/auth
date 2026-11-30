@@ -83,10 +83,10 @@ vi.mock(
 );
 
 import { db } from "../db/index";
-import { dispatchAccountMerges } from "./access-dispatcher";
+import { dispatchAccessChanges, dispatchAccountMerges } from "./access-dispatcher";
 import { mergeAccounts, type MergeOffer } from "./account-merge";
 import { readIdentitySubject } from "./identity-subject";
-import { confirmMerge, getMergeOffer } from "./merge.functions";
+import { cancelMerge, confirmMerge, getMergeOffer } from "./merge.functions";
 import { resolveSubject } from "./merged-subjects";
 import { assignRole, saveRole } from "./rbac-store";
 import { callServerFn } from "./server-fn-harness";
@@ -187,7 +187,6 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
       from,
       source,
       callbackURL: options.callbackURL ?? "/",
-      errorURL: "/error",
     };
     await pool.query(
       `INSERT INTO verification (id, identifier, value, expires_at)
@@ -425,12 +424,40 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
     await expect(mergeAccounts(await offer(a, groupAdmin, groupSource), a)).rejects.toMatchObject({
       refusal: { code: "privileged" },
     });
+    // Someone else, whose groups nobody has asked about yet.
     mocks.graph.mockResolvedValue(null);
-    await expect(mergeAccounts(await offer(a, groupAdmin, groupSource), a)).rejects.toMatchObject({
+    const unknown = await person();
+    const unknownSource = await entra(unknown);
+    await expect(mergeAccounts(await offer(a, unknown, unknownSource), a)).rejects.toMatchObject({
       refusal: { code: "unverified" },
     });
 
-    for (const id of [configured, operator, groupAdmin]) expect(await exists(id)).toBe(true);
+    // Holding an idp:* permission through a built-in role, here Socio through the Entra group.
+    mocks.graph.mockImplementation(async (groupId: string) => groupId === "soci");
+    const socio = await person();
+    const socioSource = await entra(socio);
+    const permission = await pool.query<{ id: string }>(
+      `SELECT id FROM permission WHERE key = 'idp:users:read'`,
+    );
+    const socioRole = await pool.query<{ id: string }>(`SELECT id FROM role WHERE key = 'socio'`);
+    const grant = [socioRole.rows[0]!.id, permission.rows[0]!.id];
+    await pool.query(
+      `INSERT INTO role_permission (role_id, permission_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      grant,
+    );
+    try {
+      await expect(mergeAccounts(await offer(a, socio, socioSource), a)).rejects.toMatchObject({
+        refusal: { code: "privileged" },
+      });
+    } finally {
+      await pool.query(
+        `DELETE FROM role_permission WHERE role_id = $1 AND permission_id = $2`,
+        grant,
+      );
+    }
+
+    for (const id of [configured, operator, groupAdmin, unknown, socio])
+      expect(await exists(id)).toBe(true);
   });
 
   it("uses an offer once, only for the user who started the link, while it lasts", async () => {
@@ -509,6 +536,32 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
     await pool.query(`DELETE FROM account_merge_outbox`);
   });
 
+  it("withdraws an offer on Not now, and only for the user who started it", async () => {
+    const a = await person();
+    await google(a);
+    const b = await person();
+    const token = await offer(a, b, await entra(b));
+    const as = (user: string) => ({ headers: { "x-test-user": user, Origin: ORIGIN } });
+
+    // Someone else signed in can neither confirm nor withdraw it.
+    expect((await callServerFn(confirmMerge, { ...as(b), data: { offer: token } })).status).toBe(
+      403,
+    );
+    await callServerFn(cancelMerge, { ...as(b), data: { offer: token } });
+    expect(
+      (await callServerFn(getMergeOffer, { ...as(a), data: { offer: token } })).result,
+    ).toMatchObject({ status: "confirm" });
+
+    await callServerFn(cancelMerge, { ...as(a), data: { offer: token } });
+    expect(
+      (await callServerFn(getMergeOffer, { ...as(a), data: { offer: token } })).result,
+    ).toEqual({ status: "expired" });
+    expect((await callServerFn(confirmMerge, { ...as(a), data: { offer: token } })).status).toBe(
+      410,
+    );
+    expect(await exists(b)).toBe(true);
+  });
+
   it("explains a refusal instead of failing", async () => {
     const a = await person();
     await google(a);
@@ -551,6 +604,7 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
 
     it("delivers each merge once, in order, retrying with the same jti", async () => {
       await pool.query(`DELETE FROM account_merge_outbox`);
+      await pool.query(`DELETE FROM access_outbox`);
       // B into A, then A into C: the second builds on the first.
       const [a, b, c] = [await person(), await person(), await person()];
       await google(a);
@@ -565,6 +619,10 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
       await mergeAccounts(await offer(c, a, aGoogle.rows[0]!), c);
       expect(await resolveSubject(b)).toBe(c);
       const { auth } = await import("./index");
+      // The merges changed the snapshot too, but that waits until the receiver heard of them.
+      expect((await pool.query(`SELECT 1 FROM access_outbox`)).rowCount).toBeGreaterThan(0);
+      expect(await dispatchAccessChanges(auth)).toBe(false);
+      expect(received).toHaveLength(0);
 
       // The receiver is down: the first event fails, and the second waits behind it.
       accept = false;
@@ -593,6 +651,37 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
       expect((await pool.query(`SELECT 1 FROM account_merge_outbox`)).rowCount).toBe(0);
       expect(await dispatchAccountMerges(auth)).toBe(false);
       expect(received).toHaveLength(4);
+
+      // Now the access change goes out.
+      await pool.query(`UPDATE access_outbox SET next_attempt_at = now()`);
+      expect(await dispatchAccessChanges(auth)).toBe(true);
+      expect(received[4]!.events).toHaveProperty([
+        "https://schemas.polinetwork.org/events/access-changed",
+      ]);
+    });
+
+    it("lets access changes go ahead once a merge event keeps failing", async () => {
+      await pool.query(`DELETE FROM account_merge_outbox`);
+      await pool.query(`DELETE FROM access_outbox`);
+      const [a, b] = [await person(), await person()];
+      await google(a);
+      await mergeAccounts(await offer(a, b, await entra(b)), a);
+      const { auth } = await import("./index");
+      // A receiver that doesn't know merge events yet refuses them.
+      accept = false;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await due();
+        await dispatchAccountMerges(auth);
+      }
+      const before = received.length;
+      accept = true;
+      await pool.query(`UPDATE access_outbox SET next_attempt_at = now()`);
+      expect(await dispatchAccessChanges(auth)).toBe(true);
+      expect(received.at(-1)!.events).toHaveProperty([
+        "https://schemas.polinetwork.org/events/access-changed",
+      ]);
+      expect(received.length).toBe(before + 1);
+      await pool.query(`DELETE FROM account_merge_outbox`);
     });
   });
 });

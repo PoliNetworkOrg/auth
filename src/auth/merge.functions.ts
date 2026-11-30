@@ -83,6 +83,12 @@ export const confirmMerge = createServerFn({ method: "POST" })
     if (!session) throw new ActionError(401, "Sign in to continue.");
     if (!session.fresh)
       throw new ActionError(403, "Sign in again to confirm the merge, then try once more.");
+    const pending = await readMergeOffer(data.offer);
+    if (pending && pending.into !== session.userId)
+      throw new ActionError(
+        403,
+        "You're signed in with another account. Sign in with the account you linked from, then try again.",
+      );
     try {
       const { offer } = await mergeAccounts(data.offer, session.userId);
       return { status: "merged" as const, next: offer.callbackURL };

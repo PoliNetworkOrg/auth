@@ -191,7 +191,7 @@ export function describeError(
 export function accountInUseAdvice(providerId: string | undefined) {
   const name = providerName(providerId);
   if (providerId === "telegram")
-    return "If that other account is yours too, link its Google or PoliNetwork APS here instead: you'll be offered to merge the two accounts, Telegram included. Or sign in with it and unlink Telegram there, then try again here.";
+    return "If that other account is yours too, link its Google or PoliNetwork APS here instead: that lets you merge the two accounts, Telegram included. Or sign in with it and unlink Telegram there, then try again here.";
   return `If that other account is yours too, link ${name ?? "this login"} again from here to merge the two accounts. If that doesn't work, ask the IT team.`;
 }
 

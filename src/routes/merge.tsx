@@ -124,9 +124,21 @@ function Refused({ refusal, back }: { refusal: MergeRefusal; back: Back | null }
     <Notice icon={<UserRoundX />} title={copy.title}>
       {copy.message}
       <Actions>
-        <Button asChild className="h-11">
-          <a href={backHref(back, { error: "account_in_use" })}>{backLabel(back)}</a>
-        </Button>
+        {/* Entra didn't answer: the offer still stands, so the same page can check again. */}
+        {refusal.code === "unverified" ? (
+          <>
+            <Button type="button" className="h-11" onClick={() => window.location.reload()}>
+              Try again
+            </Button>
+            <Button asChild variant="outline" className="h-11 bg-card">
+              <a href={backHref(back, { error: "failed" })}>{backLabel(back)}</a>
+            </Button>
+          </>
+        ) : (
+          <Button asChild className="h-11">
+            <a href={backHref(back, { error: "account_in_use" })}>{backLabel(back)}</a>
+          </Button>
+        )}
       </Actions>
     </Notice>
   );
@@ -244,8 +256,8 @@ function Confirm({
 
           <ul className="space-y-2 text-sm leading-6 text-muted-foreground">
             <li>
-              The other account stops existing, and it's signed out everywhere. Applications that
-              knew it are told it's now you.
+              The other account stops existing, and it's signed out everywhere. PoliNetwork's
+              services are told it's now you.
             </li>
             <li>
               {from.accounts.some((entry) => entry.providerId === "pn-entra")

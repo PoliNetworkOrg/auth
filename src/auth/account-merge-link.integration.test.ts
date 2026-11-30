@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
-import { afterAll, describe, expect, it, vi } from "vite-plus/test";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
 
 const BASE = "http://localhost:35443";
 
@@ -21,6 +21,9 @@ vi.mock("../env", () => {
       IDP_ADMIN_USER_IDS: ["merge-link-root"],
       PN_ENTRA_TENANT_ID: "11111111-1111-4111-8111-111111111111",
       PN_ENTRA_MEMBER_GROUP_ID: "soci",
+      // Google is the real provider; only its token endpoint is stood in for below.
+      GOOGLE_CLIENT_ID: "google-client",
+      GOOGLE_CLIENT_SECRET: "google-secret",
       // Each request comes from its own address, so the rate limits don't join them up.
       AUTH_CLIENT_IP_HEADER: "x-real-ip",
     },
@@ -159,6 +162,33 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreS
 
   const unique = () => `merge-link-${randomUUID().slice(0, 8)}`;
 
+  // Google's token endpoint answers with an ID token for `next.subject`. Better Auth's Google
+  // provider reads the profile from it, and `mapProfileToUser` notes the account.
+  beforeAll(() => {
+    const fetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (!url.startsWith("https://oauth2.googleapis.com/token")) return fetch(input, init);
+      const part = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+      const claims = {
+        iss: "https://accounts.google.com",
+        aud: "google-client",
+        sub: next.subject,
+        email: `${next.subject}@gmail.test`,
+        email_verified: true,
+        name: "Test Person",
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 300,
+      };
+      return Response.json({
+        access_token: "google-access-token",
+        token_type: "Bearer",
+        expires_in: 300,
+        id_token: `${part({ alg: "RS256", typ: "JWT" })}.${part(claims)}.signature`,
+      });
+    });
+  });
+
   it("offers a merge when the linked login belongs to another user", async () => {
     const a = await signIn(unique());
     const b = await signIn(unique());
@@ -183,7 +213,38 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreS
       from: b.userId,
       source: { providerId: "pn-entra", accountId: bSubject },
       callbackURL,
-      errorURL: "/link?method=pn-entra&result=failed",
+    });
+  });
+
+  it("offers a merge for a Google login, from a PoliNetwork APS account", async () => {
+    // Signed in with PoliNetwork APS first, then opened an invite with Google.
+    const a = await signIn(unique());
+    const google = unique();
+    subjects.push(google);
+    const b = browser();
+    const signUp = await post(b, "/sign-in/social", { provider: "google", callbackURL: "/" });
+    expect((await callback(b, "google", signUp, google)).pathname).toBe("/");
+    const [owner] = (
+      await pool.query<{ user_id: string }>(
+        `SELECT user_id FROM account WHERE provider_id = 'google' AND account_id = $1`,
+        [google],
+      )
+    ).rows;
+    expect(owner!.user_id).not.toBe(a.userId);
+
+    const state = await post(a.session, "/link-social", { provider: "google", callbackURL: "/" });
+    const location = await callback(a.session, "google", state, google);
+    expect(location.pathname).toBe("/merge");
+    const [row] = (
+      await pool.query<{ value: string }>(`SELECT value FROM verification WHERE identifier = $1`, [
+        `account-merge:${location.searchParams.get("offer")}`,
+      ])
+    ).rows;
+    expect(JSON.parse(row!.value)).toEqual({
+      into: a.userId,
+      from: owner!.user_id,
+      source: { providerId: "google", accountId: google },
+      callbackURL: "/",
     });
   });
 

@@ -1,5 +1,5 @@
 import { signJWT } from "better-auth/plugins/jwt";
-import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, lte, sql } from "drizzle-orm";
 import { db } from "../db";
 import { accessOutbox, accountMergeOutbox } from "../db/schema";
 import { env } from "../env";
@@ -10,6 +10,14 @@ type Auth = typeof auth;
 const EVENT = "https://schemas.polinetwork.org/events/access-changed";
 /** One user merged into another (`src/auth/account-merge.ts`): `{ from, into }`, both subjects. */
 export const ACCOUNT_MERGED_EVENT = "https://schemas.polinetwork.org/events/account-merged";
+/**
+ * How many times a merge event is tried before access changes stop waiting for it. A merge
+ * also changes the access snapshot (A gains B's roles, B disappears), and a receiver should
+ * hear of the merge first, so it can repoint what it keys on B before it reads a snapshot
+ * without B. A receiver that keeps refusing the event (one that doesn't know it yet) must not
+ * hold every access change back, so after about a minute of retries they go ahead.
+ */
+export const MERGE_PRIORITY_ATTEMPTS = 5;
 // Longer than signing plus the request timeout, so a crashed sender's rows are retried.
 const LEASE = sql`now() + interval '30 seconds'`;
 
@@ -84,11 +92,22 @@ function retryAfter(attempts: number) {
   return sql`now() + interval '${sql.raw(String(delay))} milliseconds'`;
 }
 
+/** Whether a merge event is still being tried, and access changes should wait behind it. */
+async function mergeEventsFirst() {
+  const [waiting] = await db
+    .select({ seq: accountMergeOutbox.seq })
+    .from(accountMergeOutbox)
+    .where(lt(accountMergeOutbox.attempts, MERGE_PRIORITY_ATTEMPTS))
+    .limit(1);
+  return !!waiting;
+}
+
 /** Sends one event for every claimed row; competing IdP instances claim disjoint rows. */
 export async function dispatchAccessChanges(identityProvider: Auth): Promise<boolean> {
   const endpoint = env.OAUTH_BACKEND_EVENTS_URL;
   const audience = env.OAUTH_BACKEND_RESOURCE_URI;
   if (!endpoint || !audience) return false;
+  if (await mergeEventsFirst()) return false;
   const claimed = await claimAccessChanges();
   if (!claimed) return false;
 
@@ -140,14 +159,22 @@ export async function dispatchAccountMerges(identityProvider: Auth): Promise<boo
   if (!env.OAUTH_BACKEND_EVENTS_URL || !env.OAUTH_BACKEND_RESOURCE_URI) return false;
   const claimed = await db.transaction(async (transaction) => {
     const [row] = await transaction
-      .select()
+      .select({
+        seq: accountMergeOutbox.seq,
+        eventId: accountMergeOutbox.eventId,
+        fromSubject: accountMergeOutbox.fromSubject,
+        intoSubject: accountMergeOutbox.intoSubject,
+        attempts: accountMergeOutbox.attempts,
+        // The database's clock, like the leases: replicas' clocks may disagree.
+        due: sql<boolean>`${accountMergeOutbox.nextAttemptAt} <= now()`,
+      })
       .from(accountMergeOutbox)
       .orderBy(asc(accountMergeOutbox.seq))
       .limit(1)
       .for("update", { skipLocked: true });
     // Another instance holds the oldest row, or it isn't due: nothing to send now. Checking the
     // oldest row rather than the oldest due one keeps the order.
-    if (!row || row.nextAttemptAt.getTime() > Date.now()) return null;
+    if (!row || !row.due) return null;
     const [oldest] = await transaction
       .select({ seq: accountMergeOutbox.seq })
       .from(accountMergeOutbox)
@@ -188,12 +215,13 @@ export function startAccessDispatcher(identityProvider: Auth) {
     if (active) return;
     active = true;
     try {
-      // Each queue on its own: a failure in one never holds the other back.
-      await dispatchAccessChanges(identityProvider).catch(() =>
-        console.error("Access-change dispatcher failed; pending rows remain queued."),
-      );
+      // Each queue on its own: a failure in one never holds the other back. Merges first, so
+      // the receiver hears of a merge before the access change it causes.
       await dispatchAccountMerges(identityProvider).catch(() =>
         console.error("Account-merge dispatcher failed; pending events remain queued."),
+      );
+      await dispatchAccessChanges(identityProvider).catch(() =>
+        console.error("Access-change dispatcher failed; pending rows remain queued."),
       );
     } finally {
       active = false;

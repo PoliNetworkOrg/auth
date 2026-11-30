@@ -288,6 +288,7 @@ describe("accountInUseAdvice", () => {
   it("sends Telegram to the other account's login, which merges it too", () => {
     const advice = accountInUseAdvice("telegram");
     expect(advice).toContain("link its Google or PoliNetwork APS here instead");
+    expect(advice).toContain("lets you merge the two accounts");
     expect(advice).toContain("unlink Telegram there");
   });
 

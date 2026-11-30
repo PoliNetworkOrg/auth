@@ -21,6 +21,7 @@ import { env } from "../env";
 import { signInEmail } from "./account-overview";
 import {
   MERGE_OFFER_TTL_MS,
+  duplicateMethod,
   isIdpPermission,
   isMergeSource,
   mergeRefusal,
@@ -28,6 +29,7 @@ import {
   type MergeRefusal,
 } from "./account-merge-rules";
 import { readCallbackAccount } from "./callback-account";
+import { readIdentitySubject, refreshIdentityMembership } from "./identity-subject";
 import { checkEntraGroupMember } from "./membership";
 import { syncNamesQuietly } from "./name-store";
 import { resolveAccess, takesHandAssignments, type RbacCatalog } from "./rbac";
@@ -64,17 +66,16 @@ export type MergeOffer = {
   source: MergeAccount;
   /** Where the link goes on success (`callbackURL`), as a path on this site. */
   callbackURL: string;
-  /** Where the link goes on failure (`errorCallbackURL`), as a path on this site. */
-  errorURL: string;
 };
 
 function pathOf(value: unknown) {
   if (typeof value !== "string") return "/";
   try {
     const url = new URL(value, env.BETTER_AUTH_URL);
-    return url.origin === new URL(env.BETTER_AUTH_URL).origin
-      ? `${url.pathname}${url.search}`
-      : "/";
+    // `//host/…` would leave the site again once the browser reads it as a path.
+    if (url.origin !== new URL(env.BETTER_AUTH_URL).origin || url.pathname.startsWith("//"))
+      return "/";
+    return `${url.pathname}${url.search}`;
   } catch {
     return "/";
   }
@@ -127,7 +128,6 @@ export async function offerMerge(ctx: CallbackContext): Promise<string | null> {
     from: owner.userId,
     source,
     callbackURL: pathOf(state.callbackURL),
-    errorURL: pathOf(state.errorURL),
   };
   await db.insert(verification).values({
     id: randomUUID(),
@@ -146,8 +146,7 @@ function parseOffer(value: string): MergeOffer | null {
       typeof offer.from === "string" &&
       typeof offer.source?.providerId === "string" &&
       typeof offer.source.accountId === "string" &&
-      typeof offer.callbackURL === "string" &&
-      typeof offer.errorURL === "string"
+      typeof offer.callbackURL === "string"
     )
       return offer as MergeOffer;
   } catch {
@@ -172,13 +171,19 @@ export async function dropMergeOffer(token: string, reader: Pick<typeof db, "del
 }
 
 /**
- * Whether user B was given IdP administration here: a configured Master Admin, or someone given
- * a role that carries any `idp:*` permission. Merging them would hand those rights to A without
- * anyone deciding to, so the IT team does it by hand.
+ * Whether user B holds IdP administration: a configured Master Admin, or someone whose roles
+ * carry any `idp:*` permission, whether given by hand or through a built-in role such as
+ * Direttivo. Merging them would hand those rights to A without anyone deciding to, so the IT
+ * team does it by hand. Group membership comes from the short-lived cache: warm it with
+ * `refreshIdentityMembership` first.
  */
-async function handPrivileged(userId: string, catalog: RbacCatalog, reader: Reader) {
+async function heldPrivileged(userId: string, catalog: RbacCatalog, reader: Reader) {
   if (env.IDP_ADMIN_USER_IDS.includes(userId)) return true;
-  const held = resolveAccess(catalog, await assignedRoleKeys(userId, catalog, reader));
+  const subject = await readIdentitySubject(userId, reader);
+  const held = resolveAccess(catalog, [
+    ...(await assignedRoleKeys(userId, catalog, reader)),
+    ...subject.roleKeys,
+  ]);
   return held.permissions.some(isIdpPermission);
 }
 
@@ -283,14 +288,17 @@ export type MergePreview = {
 /** Both users and what would move, or why they can't be merged. Null when either is gone. */
 export async function previewMerge(offer: MergeOffer): Promise<MergePreview | null> {
   const catalog = await readCatalog(db);
-  const [into, from, hand, group] = await Promise.all([
+  const [into, from] = await Promise.all([
     describeUser(offer.into, catalog, db),
     describeUser(offer.from, catalog, db),
-    handPrivileged(offer.from, catalog, db),
-    entraObjectIds(offer.from, db).then(adminGroupMember),
   ]);
   if (!into || !from) return null;
   if (!from.accounts.some((entry) => sameAccount(entry, offer.source))) return null;
+  await refreshIdentityMembership(offer.from);
+  const [hand, group] = await Promise.all([
+    heldPrivileged(offer.from, catalog, db),
+    entraObjectIds(offer.from, db).then(adminGroupMember),
+  ]);
   const held = new Set(into.roles.map((role) => role.id));
   return {
     into,
@@ -339,6 +347,7 @@ export async function mergeAccounts(token: string, sessionUserId: string) {
   if (!offer || offer.into !== sessionUserId)
     throw new RbacError(410, "This merge expired. Link the account again to start over.");
   // Graph is asked before the transaction, like every other check that needs it.
+  await refreshIdentityMembership(offer.from).catch(() => undefined);
   const objectIds = await entraObjectIds(offer.from, db);
   const group = await adminGroupMember(objectIds);
 
@@ -374,12 +383,18 @@ export async function mergeAccounts(token: string, sessionUserId: string) {
       const refusal = mergeRefusal({
         into: intoAccounts,
         from: fromAccounts,
-        fromPrivileged: privilegeOf(await handPrivileged(offer.from, catalog, tx), group),
+        fromPrivileged: privilegeOf(await heldPrivileged(offer.from, catalog, tx), group),
       });
       if (refusal) throw new MergeRefused(refusal);
 
       await tx.execute(sql`select set_config('polinetwork.actor_id', ${offer.into}, true)`);
       const moved = await moveEverything(tx, catalog, offer.from, offer.into);
+      // Better Auth links accounts without this lock, so one may have reached B after the check:
+      // check what A ended up with, and that nothing of B's was left behind.
+      const duplicate = duplicateMethod(await accountsOf(offer.into, tx));
+      if (duplicate) throw new MergeRefused({ code: "duplicate", method: duplicate });
+      if ((await accountsOf(offer.from, tx)).length)
+        throw new RbacError(409, "The other account changed while merging. Try again.");
 
       // Earlier merges into B now resolve to A, then B itself does.
       await tx

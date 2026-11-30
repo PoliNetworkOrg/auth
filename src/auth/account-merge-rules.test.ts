@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   MERGE_METHODS,
   describeMergeRefusal,
+  duplicateMethod,
   isIdpPermission,
   isMergeSource,
   mergeRefusal,
@@ -78,6 +79,13 @@ describe("mergeRefusal", () => {
   });
 });
 
+describe("duplicateMethod", () => {
+  it("finds a method held twice, after a move", () => {
+    expect(duplicateMethod([google("g1"), telegram("t1"), entra("e1")])).toBeNull();
+    expect(duplicateMethod([google("g1"), telegram("t1"), telegram("t2")])).toBe("telegram");
+  });
+});
+
 describe("isIdpPermission", () => {
   it("matches the IdP's own permissions only", () => {
     expect(isIdpPermission("idp:users:read")).toBe(true);
@@ -91,11 +99,14 @@ describe("describeMergeRefusal", () => {
   it("explains a duplicate with the method's name and what to do", () => {
     const copy = describeMergeRefusal({ code: "duplicate", method: "telegram" });
     expect(copy.message).toContain("different Telegram account");
-    expect(copy.message).toContain("unlink Telegram");
+    // Either side may be the one that can unlink it.
+    expect(copy.message).toContain("from this account or from the other one");
   });
 
-  it("sends a privileged account to the IT team", () => {
-    expect(describeMergeRefusal({ code: "privileged" }).message).toContain("IT team");
+  it("offers the other direction, or the IT team, for a privileged account", () => {
+    const { message } = describeMergeRefusal({ code: "privileged" });
+    expect(message).toContain("sign in with that account instead");
+    expect(message).toContain("IT team");
   });
 
   it("asks to retry when Entra didn't answer", () => {

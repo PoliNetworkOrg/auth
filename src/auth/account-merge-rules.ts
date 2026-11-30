@@ -43,7 +43,7 @@ export type MergeAccount = { providerId: string; accountId: string };
 
 /**
  * Why `from` can't be merged into `into`, or null when it can. `fromPrivileged` is whether the
- * user merged away holds IdP administration (see `handPrivileged` and `adminGroupMember` in
+ * user merged away holds IdP administration (see `heldPrivileged` and `adminGroupMember` in
  * `account-merge.ts`), or null when that couldn't be confirmed.
  */
 export function mergeRefusal(input: {
@@ -62,6 +62,13 @@ export function mergeRefusal(input: {
   return null;
 }
 
+/** The first method `accounts` hold more than one of, or null. */
+export function duplicateMethod(accounts: readonly MergeAccount[]): MergeMethod | null {
+  for (const method of Object.keys(MERGE_METHODS) as MergeMethod[])
+    if (accounts.filter((entry) => entry.providerId === method).length > 1) return method;
+  return null;
+}
+
 /** Whether a permission is one of the IdP's own: holding any of these makes a merge manual. */
 export function isIdpPermission(key: string) {
   return key.startsWith("idp:");
@@ -76,14 +83,14 @@ export function describeMergeRefusal(refusal: MergeRefusal): MergeRefusalCopy {
       const method = MERGE_METHODS[refusal.method];
       return {
         title: "These accounts can't be merged yet",
-        message: `Both have a different ${method} account linked, and a person can only have one. Sign in with the other account, unlink ${method} there if you can, then try again. Otherwise ask the IT team.`,
+        message: `Both have a different ${method} account linked, and a person can only have one. Unlink one of the two first, from this account or from the other one after signing in with it, then try again. If neither can be unlinked, ask the IT team.`,
       };
     }
     case "privileged":
       return {
-        title: "The IT team merges this account",
+        title: "This account can't be merged into yours",
         message:
-          "The other account administers PoliNetwork Auth, so it can't be merged from here. Ask the IT team to merge the two accounts for you.",
+          "The other account administers PoliNetwork Auth, so it can't be merged into another one. If both are yours, sign in with that account instead and link this account's login there: this one is then merged into it. Or ask the IT team.",
       };
     case "unverified":
       return {
