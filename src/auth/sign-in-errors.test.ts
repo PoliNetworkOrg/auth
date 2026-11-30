@@ -285,16 +285,18 @@ describe("routeCallback", () => {
 });
 
 describe("accountInUseAdvice", () => {
-  it("offers unlinking Telegram, which is never an account's only login", () => {
-    expect(accountInUseAdvice("telegram")).toContain("unlink Telegram from it");
+  it("sends Telegram to the other account's login, which merges it too", () => {
+    const advice = accountInUseAdvice("telegram");
+    expect(advice).toContain("link its Google or PoliNetwork APS here instead");
+    expect(advice).toContain("unlink Telegram there");
   });
 
-  it("points to IT for a login that may be the other account's only one", () => {
+  it("offers the merge again for a login, then IT", () => {
     for (const provider of ["google", "pn-entra", undefined]) {
       const advice = accountInUseAdvice(provider);
-      expect(advice).toContain("If that account has another way to sign in");
+      expect(advice).toContain("to merge the two accounts");
       expect(advice).toContain("ask the IT team");
     }
-    expect(accountInUseAdvice("google")).toContain("unlink Google there");
+    expect(accountInUseAdvice("google")).toContain("link Google again");
   });
 });

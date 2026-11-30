@@ -183,15 +183,16 @@ export function describeError(
 }
 
 /**
- * What to do about a login that belongs to another PoliNetwork Auth user, until accounts can be
- * merged (#102). Telegram is never an account's only login, so it can always be unlinked from
- * the other account; a Google or PoliNetwork APS login often is, and the last one can't be.
+ * What to do about a login that belongs to another PoliNetwork Auth user, when no merge could be
+ * offered for it. Linking a Google or PoliNetwork APS login of another account normally leads to
+ * `/merge` instead (`src/auth/account-merge.ts`); Telegram never does, because it can't be used
+ * to sign in, so owning it doesn't prove the other account is yours.
  */
 export function accountInUseAdvice(providerId: string | undefined) {
   const name = providerName(providerId);
   if (providerId === "telegram")
-    return "Sign in with that other account, unlink Telegram from it, then try again here. If you can't, ask the IT team.";
-  return `If that account has another way to sign in, use it to sign in and unlink ${name ?? "this login"} there, then try again here. Otherwise ask the IT team: accounts can't be merged yet.`;
+    return "If that other account is yours too, link its Google or PoliNetwork APS here instead: you'll be offered to merge the two accounts, Telegram included. Or sign in with it and unlink Telegram there, then try again here.";
+  return `If that other account is yours too, link ${name ?? "this login"} again from here to merge the two accounts. If that doesn't work, ask the IT team.`;
 }
 
 /**

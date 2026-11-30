@@ -16,6 +16,7 @@ import { Route as ConsentRouteImport } from './routes/consent'
 import { Route as ErrorRouteImport } from './routes/error'
 import { Route as LinkRouteImport } from './routes/link'
 import { Route as LogoutRouteImport } from './routes/logout'
+import { Route as MergeRouteImport } from './routes/merge'
 import { Route as PasskeyRouteImport } from './routes/passkey'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as UsersRouteRouteImport } from './routes/users/route'
@@ -75,6 +76,11 @@ const LinkRoute = LinkRouteImport.update({
 const LogoutRoute = LogoutRouteImport.update({
   id: '/logout',
   path: '/logout',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MergeRoute = MergeRouteImport.update({
+  id: '/merge',
+  path: '/merge',
   getParentRoute: () => rootRouteImport,
 } as any)
 const PasskeyRoute = PasskeyRouteImport.update({
@@ -217,6 +223,7 @@ export interface FileRoutesByFullPath {
   '/error': typeof ErrorRoute
   '/link': typeof LinkRoute
   '/logout': typeof LogoutRoute
+  '/merge': typeof MergeRoute
   '/passkey': typeof PasskeyRoute
   '/setup': typeof SetupRoute
   '/api/identity': typeof ApiIdentityRoute
@@ -248,6 +255,7 @@ export interface FileRoutesByTo {
   '/error': typeof ErrorRoute
   '/link': typeof LinkRoute
   '/logout': typeof LogoutRoute
+  '/merge': typeof MergeRoute
   '/passkey': typeof PasskeyRoute
   '/setup': typeof SetupRoute
   '/api/identity': typeof ApiIdentityRoute
@@ -283,6 +291,7 @@ export interface FileRoutesById {
   '/error': typeof ErrorRoute
   '/link': typeof LinkRoute
   '/logout': typeof LogoutRoute
+  '/merge': typeof MergeRoute
   '/passkey': typeof PasskeyRoute
   '/setup': typeof SetupRoute
   '/api/identity': typeof ApiIdentityRoute
@@ -319,6 +328,7 @@ export interface FileRouteTypes {
     | '/error'
     | '/link'
     | '/logout'
+    | '/merge'
     | '/passkey'
     | '/setup'
     | '/api/identity'
@@ -350,6 +360,7 @@ export interface FileRouteTypes {
     | '/error'
     | '/link'
     | '/logout'
+    | '/merge'
     | '/passkey'
     | '/setup'
     | '/api/identity'
@@ -384,6 +395,7 @@ export interface FileRouteTypes {
     | '/error'
     | '/link'
     | '/logout'
+    | '/merge'
     | '/passkey'
     | '/setup'
     | '/api/identity'
@@ -419,6 +431,7 @@ export interface RootRouteChildren {
   ErrorRoute: typeof ErrorRoute
   LinkRoute: typeof LinkRoute
   LogoutRoute: typeof LogoutRoute
+  MergeRoute: typeof MergeRoute
   PasskeyRoute: typeof PasskeyRoute
   SetupRoute: typeof SetupRoute
   ApiIdentityRoute: typeof ApiIdentityRoute
@@ -482,6 +495,13 @@ declare module '@tanstack/react-router' {
       path: '/logout'
       fullPath: '/logout'
       preLoaderRoute: typeof LogoutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/merge': {
+      id: '/merge'
+      path: '/merge'
+      fullPath: '/merge'
+      preLoaderRoute: typeof MergeRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/passkey': {
@@ -724,6 +744,7 @@ const rootRouteChildren: RootRouteChildren = {
   ErrorRoute: ErrorRoute,
   LinkRoute: LinkRoute,
   LogoutRoute: LogoutRoute,
+  MergeRoute: MergeRoute,
   PasskeyRoute: PasskeyRoute,
   SetupRoute: SetupRoute,
   ApiIdentityRoute: ApiIdentityRoute,

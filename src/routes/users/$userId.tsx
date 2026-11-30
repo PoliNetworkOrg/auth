@@ -259,6 +259,22 @@ function UserDetailPage() {
                     <CopyButton value={person.id} label="Copy user ID" size="icon-xs" />
                   </dd>
                 </div>
+                {person.mergedIds.map((id) => (
+                  // Accounts merged into this one: other services and old entries still use them.
+                  <div key={id} className="flex items-center gap-3">
+                    <KeyRound
+                      className="size-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <dt className="text-muted-foreground">Merged ID</dt>
+                    <dd className="ml-auto flex min-w-0 items-center gap-1">
+                      <Hint content={id}>
+                        <span className="truncate font-mono text-xs">{id}</span>
+                      </Hint>
+                      <CopyButton value={id} label="Copy merged user ID" size="icon-xs" />
+                    </dd>
+                  </div>
+                ))}
                 <div className="flex items-center gap-3">
                   <Clock className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <dt className="text-muted-foreground">Joined</dt>

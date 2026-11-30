@@ -78,9 +78,9 @@ security settings now fail validation before migrations run.
 
 ## Connect identities
 
-Sign in with Google or PoliNetwork Entra, then connect Telegram and a Polimi student email from the account page. Accounts are keyed by verified issuer and subject, with a database uniqueness constraint. Matching emails never merge users. Account links can have different email addresses. The last login method cannot be disconnected. Applications can send a person to link one method and get them back through `/link` ([integration guide, §7](docs/service-integration-guide.md#7-ask-someone-to-link-a-login-method)).
+Sign in with Google or PoliNetwork Entra, then connect Telegram and a Polimi student email from the account page. Accounts are keyed by verified issuer and subject, with a database uniqueness constraint. Matching emails never merge users: [merging two users](#merging-two-users) takes proof of owning both. Account links can have different email addresses. The last login method cannot be disconnected. Applications can send a person to link one method and get them back through `/link` ([integration guide, §7](docs/service-integration-guide.md#7-ask-someone-to-link-a-login-method)).
 
-The prototype uses synthetic, unverified addresses under `identity.invalid` when an OAuth provider does not provide a usable login email. Email login is disabled. Email delivery is only used to prove ownership of a `@mail.polimi.it` address. If two accounts already belong to separate local users, they cannot be combined through linking; a future ownership-verified merge process is needed.
+The prototype uses synthetic, unverified addresses under `identity.invalid` when an OAuth provider does not provide a usable login email. Email login is disabled. Email delivery is only used to prove ownership of a `@mail.polimi.it` address.
 
 Register these callback URLs, replacing the origin with your deployment:
 
@@ -93,6 +93,19 @@ Register these callback URLs, replacing the origin with your deployment:
 PoliNetwork Entra uses a tenant-specific registration, not the `common` tenant. Only members of the tenant can use it: B2B guests (for example someone invited with a `@mail.polimi.it` address) get tokens from our tenant too, so the app registration must add the `acct` optional claim to the ID token, and sign-ins whose token lacks `acct: 0` are refused. Add the claim before deploying, or every PoliNetwork Entra sign-in fails. Google and PoliNetwork Entra are login providers. Telegram uses the official OIDC authorization-code flow with PKCE and RS256 ID tokens, but the server only permits it through the account-linking flow. Configure its allowed origin and callback in BotFather. Its bot user ID comes from the signed `id` claim, separately from its OIDC `sub`.
 
 Polimi verification accepts only the exact `mail.polimi.it` domain. Codes contain six digits, expire after 10 minutes, allow five attempts, and cannot be resent for 60 seconds. The cooldown applies to both the user and recipient and survives failed guesses, consumption, and failed delivery. The database stores only an HMAC of each code. Successful verification creates a `polimi-email` account link and grants student status for `STUDENT_VERIFICATION_TTL_DAYS`.
+
+### Merging two users
+
+One person can end up with two users, for example after signing in once with PoliNetwork APS and once with Google. Matching emails still never merge them. Instead, when someone signed in as user **A** links a Google or PoliNetwork APS login that belongs to user **B**, from the account page or `/link`, Auth offers to merge B into A (`src/auth/account-merge.ts`) instead of refusing:
+
+- **Proof of both.** The provider round-trip for B's login just happened, and owning any login of a user means being able to sign in as them, so this is as strong as signing in twice. A's session must be fresh (signed in within the last 24 hours, Better Auth's fresh age); otherwise `/merge` asks to sign in again as A. The offer lasts 10 minutes and works once, only for A.
+- **Telegram never starts a merge.** It can't be used to sign in, so owning B's Telegram doesn't prove B is yours. Linking it still fails as before, and the page says to link B's Google or PoliNetwork APS instead, which merges B's Telegram too.
+- **Confirmation.** `/merge` lists what moves from B: login methods, Telegram and Polimi email with the evidence they carry, passkeys, roles (those A already holds aren't added twice) and applications. It says B stops existing and that A's [name rules](#names) apply afterwards: a PoliNetwork APS account that came from B sets A's names from the directory.
+- **Refused, with an explanation,** when A and B each have a different account of the same method (Google, PoliNetwork APS, Telegram or Polimi email: a person has at most one of each; unlink one first), or when B is a Master Admin or holds a role with any `idp:*` permission (the IT team merges those by hand). B's administrators group membership is checked with Graph at that moment; if Graph can't answer, the merge waits.
+- **One transaction,** under the same lock as other account and role changes, with the rules checked again: B's accounts, passkeys and applications move to A; B's roles move with their `assignedBy`; B's sessions end through Better Auth, revoking the apps' tokens from them; B's subject is written to `merged_subject` as an alias of A (aliases of earlier merges into B follow it); B is deleted; and a `user.merge` audit event on A records both IDs and what moved.
+- **Other services** get an `account-merged` event through the access dispatcher ([integration guide, §5.1](docs/service-integration-guide.md#51-account-merged-events)).
+
+B's old ID keeps resolving to A: the user page and the MCP `get_user` tool show A for it (listing it under merged IDs), role assignments and People commands sent for it land on A, and `assignedBy` names whoever it is now.
 
 ### Names
 
@@ -289,7 +302,8 @@ until it is granted, and it is guarded more strictly than any other change:
 - The permission is rechecked inside the same serialized transaction as the deletion.
 
 Deletion removes the person with their linked accounts, the identity evidence those
-accounts carried, passkeys, sessions, OAuth tokens and consents, and role assignments.
+accounts carried, passkeys, sessions, OAuth tokens and consents, role assignments, and the
+IDs of other users [merged into them](#merging-two-users).
 Applications stay in the shared pool. Tokens already issued expire within minutes. The
 `rbac_audit_event` row records the actor, which kinds of account were linked, and the
 states, roles and permissions removed, without names, emails or external identifiers,

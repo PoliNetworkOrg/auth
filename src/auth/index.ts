@@ -15,6 +15,8 @@ import { env } from "../env";
 import { AUTH_COOKIE_PREFIX, PASSKEY_UNSUPPORTED_COOKIE } from "./cookies";
 import { appEmail } from "./contact-email";
 import { ERROR_PAGE_URL, routeCallbackError } from "./callback-errors";
+import { offerMerge } from "./account-merge";
+import { recordCallbackAccount } from "./callback-account";
 import { startAccessDispatcher } from "./access-dispatcher";
 import { startDataRetention } from "./data-retention";
 import { getOidcClaims, getUserClaims } from "./identity";
@@ -122,6 +124,13 @@ export const auth = betterAuth({
           google: {
             clientId: env.GOOGLE_CLIENT_ID,
             clientSecret: env.GOOGLE_CLIENT_SECRET,
+            // Changes nothing about the user; it notes the account (keyed by Google's `sub`, as
+            // the provider's `accountSubject` does), in case it turns out to belong to someone
+            // else during a link and a merge can be offered.
+            mapProfileToUser: async (profile) => {
+              await recordCallbackAccount("google", profile.sub);
+              return {};
+            },
           },
         }
       : {},
@@ -208,7 +217,19 @@ export const auth = betterAuth({
       }
     }),
     after: createAuthMiddleware(async (context) => {
-      if (context.path === "/callback/:id") return await routeCallbackError(context);
+      if (context.path === "/callback/:id") {
+        // A login that belongs to another user, linked by someone signed in: offer to merge.
+        // If the offer can't be recorded, the link fails as it did before merges existed.
+        const merge = await offerMerge(context).catch((error: unknown) => {
+          console.error(
+            "Couldn't offer an account merge:",
+            error instanceof Error ? error.message : "non-error value thrown",
+          );
+          return null;
+        });
+        if (merge) throw context.redirect(merge);
+        return await routeCallbackError(context);
+      }
       if (context.path === "/oauth2/register") {
         const registered = registeredClientSchema.safeParse(context.context.returned);
         if (registered.success) await finishMcpRegistration(registered.data.client_id);

@@ -3,40 +3,19 @@ import { deleteCookie, getCookie, getRequest, setCookie } from "@tanstack/react-
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db/index";
-import { account, oauthClient } from "@/db/schema";
+import { account } from "@/db/schema";
 import { env } from "@/env";
 import { validate } from "@/lib/validate";
 import { linkAttemptCookie } from "./cookies";
 import { auth } from "./index";
+import { resolveReturn } from "./link-client";
 import {
   LINK_ATTEMPT_MAX_AGE_SECONDS,
   LINK_METHODS,
   linkAttemptValue,
-  linkReturn,
   type LinkMethod,
 } from "./link-request";
 import { actionMiddleware, sessionMiddleware } from "./middleware";
-import { OIDC_CLIENT_REFERENCE } from "./oidc-clients";
-
-/**
- * An enabled application of the shared pool. Clients that agents registered for themselves are
- * left out: anyone can register one, so their redirect URIs vouch for nothing.
- */
-async function readPoolClient(clientId: string) {
-  const [client] = await db
-    .select({
-      name: oauthClient.name,
-      icon: oauthClient.icon,
-      iconDark: oauthClient.iconDark,
-      redirectUris: oauthClient.redirectUris,
-      disabled: oauthClient.disabled,
-    })
-    .from(oauthClient)
-    .where(
-      and(eq(oauthClient.clientId, clientId), eq(oauthClient.referenceId, OIDC_CLIENT_REFERENCE)),
-    );
-  return client && !client.disabled ? client : null;
-}
 
 const linkRequestInput = z.object({
   method: z.enum(Object.keys(LINK_METHODS) as [LinkMethod, ...LinkMethod[]]),
@@ -44,12 +23,6 @@ const linkRequestInput = z.object({
   clientId: z.string().min(1).max(255).optional().catch(undefined),
   returnTo: z.string().max(2048).optional().catch(undefined),
 });
-
-/** The application and its trusted return address for a request, or neither. */
-async function resolveReturn(data: z.infer<typeof linkRequestInput>) {
-  const client = data.clientId ? await readPoolClient(data.clientId) : null;
-  return linkReturn(client, data.returnTo);
-}
 
 function attemptCookie() {
   const secure = new URL(env.BETTER_AUTH_URL).protocol === "https:";

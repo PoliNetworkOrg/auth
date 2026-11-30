@@ -6,6 +6,7 @@ import { account, identityEvidence, rbacAuditEvent, role, user, userRole } from 
 import { contactEmails } from "./contact-email";
 import { isNameVerified } from "./names";
 import { logAuthorizationDenial } from "./denial-log";
+import { resolveSubject } from "./merged-subjects";
 import { readIdentitySubject, refreshIdentityMembership } from "./identity-subject";
 import { peopleRoleChangeProblem } from "./people-binding";
 import {
@@ -166,7 +167,15 @@ function canonical(value: unknown): string {
  * after a lost response safe: it returns the person's current roles without applying the
  * command again, even if the actor's access has changed since.
  */
-export async function changePeopleRoles(input: PeopleCommand): Promise<PeopleCommandResult> {
+export async function changePeopleRoles(command: PeopleCommand): Promise<PeopleCommandResult> {
+  // People may still name someone by a subject that was merged into another user
+  // (`account-merge.ts`) until it hears of the merge; that subject is the other user now. The
+  // receipt keeps the command as sent, so a retry is recognized either way.
+  const [sub, actor] = await Promise.all([
+    resolveSubject(command.sub).then((id) => id ?? command.sub),
+    resolveSubject(command.actor).then((id) => id ?? command.actor),
+  ]);
+  const input = { ...command, sub, actor };
   const receiptId = `people-command:${input.id}`;
   const current = async (reader: Reader) => {
     const catalog = await readCatalog(reader);
@@ -179,7 +188,7 @@ export async function changePeopleRoles(input: PeopleCommand): Promise<PeopleCom
       .from(rbacAuditEvent)
       .where(eq(rbacAuditEvent.id, receiptId));
     if (!receipt) return null;
-    if (receipt.operation !== "people.roles" || canonical(receipt.before) !== canonical(input))
+    if (receipt.operation !== "people.roles" || canonical(receipt.before) !== canonical(command))
       throw new RbacError(409, "This command ID was already used with different input.");
     // The current roles, not those of the receipt: a later change must not be undone in People.
     return current(reader);
@@ -276,7 +285,7 @@ export async function changePeopleRoles(input: PeopleCommand): Promise<PeopleCom
       actorId: input.actor,
       operation: "people.roles",
       targetId: input.sub,
-      before: input,
+      before: command,
       after: plan.result,
     });
     return plan.result;

@@ -8,6 +8,7 @@ import {
   peopleBindingProblem,
 } from "./people-binding";
 import { logAuthorizationDenial } from "./denial-log";
+import { resolveSubject } from "./merged-subjects";
 import { readIdentitySubject, refreshIdentityMembership } from "./identity-subject";
 import type { IdentityClaims } from "./policy";
 import { randomUUID } from "node:crypto";
@@ -554,7 +555,9 @@ function requireHandAssignment(
   }
 }
 
-export async function assignRole(actorId: string, roleId: string, userId: string) {
+export async function assignRole(actorId: string, roleId: string, requestedId: string) {
+  // A subject merged into someone else is that person now (`account-merge.ts`).
+  const userId = (await resolveSubject(requestedId)) ?? requestedId;
   await withRbacWriteLock(actorId, "role.assign", roleId, async (transaction, catalog, access) => {
     const target = requireRole(catalog, roleId);
     requireHandAssignment(actorId, catalog, target, access, "assigned");
@@ -567,7 +570,8 @@ export async function assignRole(actorId: string, roleId: string, userId: string
   });
 }
 
-export async function unassignRole(actorId: string, roleId: string, userId: string) {
+export async function unassignRole(actorId: string, roleId: string, requestedId: string) {
+  const userId = (await resolveSubject(requestedId)) ?? requestedId;
   await withRbacWriteLock(
     actorId,
     "role.unassign",

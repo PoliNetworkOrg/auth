@@ -154,6 +154,8 @@ export type UserDetail = {
   updatedAt: string;
   accounts: UserAccountSummary[];
   passkeys: number;
+  /** Former user IDs of other accounts merged into this one; they still name this person. */
+  mergedIds: string[];
   telegramId: string | null;
   /** Identity states checked now, the same way their next token would be. */
   states: string[];

@@ -600,7 +600,7 @@ export function createMcpServer(principal: McpPrincipal) {
       {
         title: "Get a user",
         description:
-          "One person: linked accounts, status checked live, and (with role access) the roles and permissions they hold.",
+          "One person: linked accounts, status checked live, and (with role access) the roles and permissions they hold. The ID of an account that was merged into someone else returns that person, whose mergedIds list it.",
         inputSchema: z.object({ userId: z.string().min(1) }),
         annotations: { readOnlyHint: true },
       },
@@ -869,7 +869,7 @@ export function createMcpServer(principal: McpPrincipal) {
       {
         title: "Read the audit log",
         description:
-          "Changes to roles, permissions, assignments, applications, Telegram links and student verification, newest first, with who made them and the state before and after. Master Admin only.",
+          "Changes to roles, permissions, assignments, applications, Telegram links, student verification and account merges (user.merge), newest first, with who made them and the state before and after. Older events may name a user merged into someone else since: get_user resolves their ID. Master Admin only.",
         inputSchema: z.object({
           targetId: z
             .string()

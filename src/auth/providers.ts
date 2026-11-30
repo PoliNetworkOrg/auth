@@ -8,6 +8,7 @@ import { db } from "../db/index";
 import { authorizationMutationLock } from "../db/security-lock";
 import { env } from "../env";
 import { TELEGRAM_ISSUER, entraIssuer } from "./account-issuer";
+import { recordCallbackAccount } from "./callback-account";
 import { claimEmail } from "./contact-email";
 import { checkPnGroupStates, membershipEvidence } from "./membership";
 import { entraNames } from "./name-store";
@@ -157,6 +158,8 @@ function makeProvider(id: string, settings: ProviderSettings): GenericOAuthConfi
       ...(names ? { ...names, namesCheckedAt: new Date() } : {}),
     };
     await persistVerifiedEvidence(proof);
+    // The account key Better Auth derives from the same verified token's `sub`.
+    await recordCallbackAccount(id, payload.sub);
     return {
       ...payload,
       sub: payload.sub,
