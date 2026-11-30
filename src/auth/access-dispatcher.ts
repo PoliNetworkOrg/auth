@@ -1,5 +1,5 @@
 import { signJWT } from "better-auth/plugins/jwt";
-import { and, asc, eq, inArray, lt, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lte, sql } from "drizzle-orm";
 import { db } from "../db";
 import { accessOutbox, accountMergeOutbox } from "../db/schema";
 import { env } from "../env";
@@ -13,8 +13,8 @@ export const ACCOUNT_MERGED_EVENT = "https://schemas.polinetwork.org/events/acco
 /**
  * How many times a merge event is tried before access changes stop waiting for it. A merge
  * also changes the access snapshot (A gains B's roles, B disappears), and a receiver should
- * hear of the merge first, so it can repoint what it keys on B before it reads a snapshot
- * without B. A receiver that keeps refusing the event (one that doesn't know it yet) must not
+ * usually hear of the merge first, so it can repoint what it keys on B before it reads a snapshot
+ * without B. Not always: its scheduled poll can read the snapshot before any event arrives. A receiver that keeps refusing the event (one that doesn't know it yet) must not
  * hold every access change back, so after about a minute of retries they go ahead.
  */
 export const MERGE_PRIORITY_ATTEMPTS = 5;
@@ -92,14 +92,18 @@ function retryAfter(attempts: number) {
   return sql`now() + interval '${sql.raw(String(delay))} milliseconds'`;
 }
 
-/** Whether a merge event is still being tried, and access changes should wait behind it. */
+/**
+ * Whether a merge event is still being tried, and access changes should wait behind it. Only the
+ * oldest merge is ever sent (`dispatchAccountMerges`), so only its attempts count: the ones
+ * queued behind it never gain any while it keeps failing.
+ */
 async function mergeEventsFirst() {
-  const [waiting] = await db
-    .select({ seq: accountMergeOutbox.seq })
+  const [oldest] = await db
+    .select({ attempts: accountMergeOutbox.attempts })
     .from(accountMergeOutbox)
-    .where(lt(accountMergeOutbox.attempts, MERGE_PRIORITY_ATTEMPTS))
+    .orderBy(asc(accountMergeOutbox.seq))
     .limit(1);
-  return !!waiting;
+  return !!oldest && oldest.attempts < MERGE_PRIORITY_ATTEMPTS;
 }
 
 /** Sends one event for every claimed row; competing IdP instances claim disjoint rows. */

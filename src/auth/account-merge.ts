@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, count, eq, sql } from "drizzle-orm";
+import { and, count, eq, gt, sql } from "drizzle-orm";
 import { getOAuthState, isAPIError } from "better-auth/api";
 import { db } from "../db/index";
 import {
@@ -354,19 +354,30 @@ export async function mergeAccounts(token: string, sessionUserId: string) {
   const result = await db.transaction(
     async (tx) => {
       await tx.execute(authorizationMutationLock);
+      // Still unexpired now that the lock is held: Graph or the lock may have taken a while.
       const [used] = await tx
         .delete(verification)
-        .where(eq(verification.identifier, `${OFFER_PREFIX}${token}`))
+        .where(
+          and(
+            eq(verification.identifier, `${OFFER_PREFIX}${token}`),
+            // The column holds UTC without a zone, so compare in the app, as `readMergeOffer` does.
+            gt(verification.expiresAt, new Date()),
+          ),
+        )
         .returning({ id: verification.id });
       if (!used)
         throw new RbacError(410, "This merge expired. Link the account again to start over.");
 
+      // Better Auth links accounts without the lock above. Locking both users' rows makes a link
+      // to either wait for the merge (its foreign key check needs the row), so the accounts read
+      // next are the ones that move, and B's are the ones whose privilege was checked.
       const [into, from] = await Promise.all([
-        tx.select({ id: user.id }).from(user).where(eq(user.id, offer.into)),
+        tx.select({ id: user.id }).from(user).where(eq(user.id, offer.into)).for("update"),
         tx
           .select({ id: user.id, createdAt: user.createdAt })
           .from(user)
-          .where(eq(user.id, offer.from)),
+          .where(eq(user.id, offer.from))
+          .for("update"),
       ]);
       if (!into[0] || !from[0])
         throw new RbacError(410, "One of the two accounts no longer exists.");

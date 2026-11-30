@@ -556,9 +556,10 @@ function requireHandAssignment(
 }
 
 export async function assignRole(actorId: string, roleId: string, requestedId: string) {
-  // A subject merged into someone else is that person now (`account-merge.ts`).
-  const userId = (await resolveSubject(requestedId)) ?? requestedId;
   await withRbacWriteLock(actorId, "role.assign", roleId, async (transaction, catalog, access) => {
+    // A subject merged into someone else is that person now (`account-merge.ts`). Read under
+    // the lock merges take, so a merge can't land between this and the write.
+    const userId = (await resolveSubject(requestedId, transaction)) ?? requestedId;
     const target = requireRole(catalog, roleId);
     requireHandAssignment(actorId, catalog, target, access, "assigned");
     const [found] = await transaction.select({ id: user.id }).from(user).where(eq(user.id, userId));
@@ -571,12 +572,12 @@ export async function assignRole(actorId: string, roleId: string, requestedId: s
 }
 
 export async function unassignRole(actorId: string, roleId: string, requestedId: string) {
-  const userId = (await resolveSubject(requestedId)) ?? requestedId;
   await withRbacWriteLock(
     actorId,
     "role.unassign",
     roleId,
     async (transaction, catalog, access) => {
+      const userId = (await resolveSubject(requestedId, transaction)) ?? requestedId;
       const target = requireRole(catalog, roleId);
       requireHandAssignment(actorId, catalog, target, access, "revoked");
       await transaction

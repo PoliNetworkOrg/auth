@@ -239,7 +239,11 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
     await pool.query(`DELETE FROM role WHERE key LIKE 'merge-%'`);
     await pool.query(`DELETE FROM identity_evidence WHERE subject LIKE 'merge-%'`);
     await pool.query(`DELETE FROM oauth_client WHERE client_id LIKE 'merge-%'`);
-    await pool.query(`DELETE FROM verification WHERE identifier LIKE 'account-merge:%'`);
+    // Only this suite's offers, so it never removes another suite's.
+    await pool.query(
+      `DELETE FROM verification
+       WHERE identifier LIKE 'account-merge:%' AND value::jsonb ->> 'into' LIKE 'merge-%'`,
+    );
     await pool.query(`DELETE FROM account_merge_outbox`);
     await pool.end();
     await db.$client.end();
@@ -475,6 +479,18 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
     ).rejects.toMatchObject({ status: 410 });
     expect(await exists(b)).toBe(true);
 
+    // An offer that runs out while Graph is asked is refused under the lock.
+    const late = await offer(a, b, source);
+    mocks.graph.mockImplementationOnce(async () => {
+      await pool.query(
+        `UPDATE verification SET expires_at = now() - interval '1 second' WHERE identifier = $1`,
+        [`account-merge:${late}`],
+      );
+      return false;
+    });
+    await expect(mergeAccounts(late, a)).rejects.toMatchObject({ status: 410 });
+    expect(await exists(b)).toBe(true);
+
     await mergeAccounts(token, a);
     expect(await exists(b)).toBe(false);
     await expect(mergeAccounts(token, a)).rejects.toMatchObject({ status: 410 });
@@ -666,6 +682,10 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
       const [a, b] = [await person(), await person()];
       await google(a);
       await mergeAccounts(await offer(a, b, await entra(b)), a);
+      // A second merge queued behind it is never tried, so it never counts as failing either.
+      const [c, d] = [await person(), await person()];
+      await google(c);
+      await mergeAccounts(await offer(c, d, await entra(d)), c);
       const { auth } = await import("./index");
       // A receiver that doesn't know merge events yet refuses them.
       accept = false;

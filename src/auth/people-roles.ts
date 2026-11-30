@@ -169,17 +169,21 @@ function canonical(value: unknown): string {
  */
 export async function changePeopleRoles(command: PeopleCommand): Promise<PeopleCommandResult> {
   // People may still name someone by a subject that was merged into another user
-  // (`account-merge.ts`) until it hears of the merge; that subject is the other user now. The
-  // receipt keeps the command as sent, so a retry is recognized either way.
-  const [sub, actor] = await Promise.all([
-    resolveSubject(command.sub).then((id) => id ?? command.sub),
-    resolveSubject(command.actor).then((id) => id ?? command.actor),
-  ]);
-  const input = { ...command, sub, actor };
-  const receiptId = `people-command:${input.id}`;
+  // (`account-merge.ts`) until it hears of the merge; that subject is the other user now. Read
+  // again under the lock, since a merge may land meanwhile. The receipt keeps the command as
+  // sent, so a retry is recognized either way.
+  const resolve = async (reader: Reader) => {
+    const [sub, actor] = await Promise.all([
+      resolveSubject(command.sub, reader).then((id) => id ?? command.sub),
+      resolveSubject(command.actor, reader).then((id) => id ?? command.actor),
+    ]);
+    return { ...command, sub, actor };
+  };
+  const receiptId = `people-command:${command.id}`;
   const current = async (reader: Reader) => {
     const catalog = await readCatalog(reader);
-    return peopleCommandResult(catalog, await assignedRoleKeys(input.sub, catalog, reader));
+    const { sub } = await resolve(reader);
+    return peopleCommandResult(catalog, await assignedRoleKeys(sub, catalog, reader));
   };
   // Must run after the lock: a concurrent attempt of the same command may be committing.
   const replay = async (reader: Reader) => {
@@ -209,12 +213,14 @@ export async function changePeopleRoles(command: PeopleCommand): Promise<PeopleC
   if (receipt) return transaction(async (tx) => (await replay(tx))!);
 
   // Before the membership refresh, which throws a plain error for an unknown person.
-  const [known] = await db.select({ id: user.id }).from(user).where(eq(user.id, input.actor));
+  const early = await resolve(db);
+  const [known] = await db.select({ id: user.id }).from(user).where(eq(user.id, early.actor));
   if (!known) throw new RbacError(403, "The acting person has no account here.");
-  await refreshIdentityMembership(input.actor);
+  await refreshIdentityMembership(early.actor);
   return transaction(async (tx) => {
     const replayed = await replay(tx);
     if (replayed) return replayed;
+    const input = await resolve(tx);
     const catalog = await readCatalog(tx);
     const [actor] = await tx.select({ id: user.id }).from(user).where(eq(user.id, input.actor));
     if (!actor) throw new RbacError(403, "The acting person has no account here.");

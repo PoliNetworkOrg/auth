@@ -75,6 +75,8 @@ vi.mock("./providers", async (importOriginal) => {
 describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreSQL", () => {
   const pool = new Pool({ connectionString: process.env.RBAC_TEST_DATABASE_URL });
   const subjects: string[] = [];
+  /** Users signed in here: every offer this suite makes is for one of them. */
+  const users: string[] = [];
 
   async function handle(request: Request) {
     const { auth } = await import("./index");
@@ -145,6 +147,7 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreS
         [subject],
       )
     ).rows;
+    users.push(owner!.user_id);
     return { session, userId: owner!.user_id };
   }
 
@@ -154,7 +157,12 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreS
          (SELECT user_id FROM account WHERE account_id = ANY($1))`,
       [subjects],
     );
-    await pool.query(`DELETE FROM verification WHERE identifier LIKE 'account-merge:%'`);
+    // Only this suite's offers, so it never removes another suite's.
+    await pool.query(
+      `DELETE FROM verification
+       WHERE identifier LIKE 'account-merge:%' AND value::jsonb ->> 'into' = ANY($1)`,
+      [users],
+    );
     await pool.end();
     const { db } = await import("../db/index");
     await db.$client.end();

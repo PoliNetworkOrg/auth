@@ -191,14 +191,16 @@ const assigner = alias(user, "assigner");
  */
 export async function getUserDetail(actorId: string, requestedId: string): Promise<UserDetail> {
   // A subject merged into someone else is that person now (`account-merge.ts`).
-  const userId = (await resolveSubject(requestedId)) ?? requestedId;
+  const early = (await resolveSubject(requestedId)) ?? requestedId;
   // Group checks finish before the read transaction starts. Someone unknown fails here and
   // is reported as not found once the actor has been authorized.
-  await refreshIdentityMembership(userId).catch(() => undefined);
+  await refreshIdentityMembership(early).catch(() => undefined);
   return withAuthorizedRbacRead(
     actorId,
     ["idp:users:read"],
     async (transaction, catalog, access) => {
+      // Again in the read's snapshot: a merge may have landed during the group check.
+      const userId = (await resolveSubject(requestedId, transaction)) ?? requestedId;
       const [person] = await transaction
         .select({
           id: user.id,
