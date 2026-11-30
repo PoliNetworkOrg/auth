@@ -152,7 +152,7 @@ On the service side, follow the backend (`backend/src/idp/`):
 | `verifyAccessToken(token, { issuer, audience, keyStore })`      | returns `{ kind, clientId, sub, scopes, claims }`                                                      |
 | `resolveActor(verified, { actorHeader, actAsScope, snapshot })` | the request's `Actor`: `service`, `telegram` or `user`                                                 |
 | `accessSnapshot({ url, tokens, projection, persistence })`      | polled local copy; `has(actor, permission)` denies for services, unknown subjects and a stale snapshot |
-| `createAccessEventHandler({ … })`                               | Fetch handler for the IdP's events, mounted on an internal path                                        |
+| `createAccessEventHandler({ … })`                               | Fetch handler for the IdP's events, mounted on an internal path; `onAccountMerged` for merges (§5.1)   |
 
 Enforcement is deny-by-default: every operation declares its scope and permission per kind of caller, as in `backend/src/trpc.ts` (`policy()`) and `backend/src/idp/policies.ts`.
 
@@ -183,7 +183,7 @@ Auth announces each merge to the backend with a Security Event Token, through th
 - **In order, one at a time.** A later merge can build on an earlier one (B into A, then A into C), so Auth doesn't send the next merge until the previous one was accepted. A receiver that keeps refusing one event holds back every merge after it.
 - **`into` is always a live user when the event is created.** By the time it arrives, it may itself have been merged into someone else; its own event follows.
 - **Before the access change it causes.** A gains B's roles and evidence and B disappears from the snapshot, which arrives as an ordinary `access-changed` event. Auth holds access changes back while a merge event is being tried, so a receiver that accepts the merge hears of it first and can repoint what it keys on B before it reads a snapshot without B. After 5 failed attempts (about a minute) access changes go ahead anyway, so a receiver that refuses merge events doesn't stop them; it then sees the new snapshot first.
-- **`auth-kit` doesn't handle it yet.** `createAccessEventHandler` accepts only `access-changed` and answers `400` to anything else, so route `account-merged` to your own handler before it (verifying the token the same way), or every merge is retried for ever.
+- **With `auth-kit`:** from 1.4.0, pass `onAccountMerged({ jti, from, into })` to `createAccessEventHandler`. It verifies the token, calls you, and answers `202` when your promise resolves or `503` when it rejects or takes longer than `mergeTimeoutMs` (6 s). Without that option `auth-kit` answers `400`, and every merge is retried for ever.
 - **People commands** that still name B (sent before the event was handled) are applied to A.
 
 ## 6. Keys and rotation
