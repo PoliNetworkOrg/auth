@@ -76,6 +76,7 @@ jobs:
       # One disposable, migrated database per suite family. Every RBAC_TEST_* suite
       # shares one, so they run one file at a time (see the test step).
       RBAC_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rbac
+      ACCOUNT_MERGE_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/account_merge
       PEOPLE_ROLES_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/people_roles
       RATE_LIMIT_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/rate_limit
       DEV_SEED_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/dev_seed
@@ -104,7 +105,7 @@ jobs:
 
       - name: Create and migrate the test databases
         run: |
-          for name in rbac people_roles rate_limit dev_seed access_snapshot; do
+          for name in rbac account_merge people_roles rate_limit dev_seed access_snapshot; do
             # Timestamps such as jwks.expires_at have no time zone; the app reads them as UTC.
             PGPASSWORD="$DB_PASS" psql -h "$DB_HOST" -U "$DB_USER" -d postgres \
               -c "CREATE DATABASE $name" -c "ALTER DATABASE $name SET timezone TO 'UTC'"

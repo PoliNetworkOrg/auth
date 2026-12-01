@@ -170,3 +170,22 @@ export function linkPagePath(request: LinkRequest, result?: "linked" | "failed")
   if (result) search.set("result", result);
   return `/link?${search}`;
 }
+
+/**
+ * The link request a `/link` page path was made from (by `linkPagePath`), or null for any other
+ * path. The merge page uses it to go back where the link would have.
+ */
+export function linkRequestFromPath(path: string): LinkRequest | null {
+  let url: URL;
+  try {
+    url = new URL(path, "https://auth.invalid");
+  } catch {
+    return null;
+  }
+  if (url.origin !== "https://auth.invalid" || url.pathname !== "/link") return null;
+  const method = url.searchParams.get("method");
+  if (!isLinkMethod(method)) return null;
+  const clientId = url.searchParams.get("client_id") ?? undefined;
+  const returnTo = url.searchParams.get("return_to") ?? undefined;
+  return { method, clientId, returnTo };
+}

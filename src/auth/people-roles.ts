@@ -1,11 +1,20 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "../db/index";
 import { authorizationMutationLock } from "../db/security-lock";
-import { account, identityEvidence, rbacAuditEvent, role, user, userRole } from "../db/schema";
+import {
+  account,
+  accountMergeOutbox,
+  identityEvidence,
+  rbacAuditEvent,
+  role,
+  user,
+  userRole,
+} from "../db/schema";
 import { contactEmails } from "./contact-email";
 import { isNameVerified } from "./names";
 import { logAuthorizationDenial } from "./denial-log";
+import { resolveSubject } from "./merged-subjects";
 import { readIdentitySubject, refreshIdentityMembership } from "./identity-subject";
 import { peopleRoleChangeProblem } from "./people-binding";
 import {
@@ -51,6 +60,13 @@ export type PeopleDirectory = {
      */
     since: Record<string, string>;
   }[];
+  /**
+   * Users merged into another whose `account-merged` event the backend hasn't accepted yet,
+   * oldest first, exactly as those events will say. `users` already shows the result (`from`
+   * is gone, `into` holds its roles), so People applies these first: a read that arrives
+   * before the event must not end the roles of `from`'s record.
+   */
+  merged: { from: string; into: string }[];
 };
 
 /**
@@ -64,7 +80,13 @@ export async function readPeopleDirectory(): Promise<PeopleDirectory> {
       const catalog = await readCatalog(transaction);
       const roles = describePeopleBoundRoles(catalog);
       const boundKeys = new Set(roles.map((entry) => entry.key));
-      if (!roles.length) return { roles, users: [] };
+      // In the same snapshot as the roles: a merge is listed here until the backend accepted its
+      // event, so every read that already shows a merge's result also names the merge.
+      const merged = await transaction
+        .select({ from: accountMergeOutbox.fromSubject, into: accountMergeOutbox.intoSubject })
+        .from(accountMergeOutbox)
+        .orderBy(asc(accountMergeOutbox.seq));
+      if (!roles.length) return { roles, users: [], merged };
 
       const assignments = await transaction
         .select({ userId: userRole.userId, roleKey: role.key, assignedAt: userRole.assignedAt })
@@ -87,7 +109,7 @@ export async function readPeopleDirectory(): Promise<PeopleDirectory> {
         if (roles.length) held.set(userId, roles);
       }
       const ids = [...held.keys()];
-      if (!ids.length) return { roles, users: [] };
+      if (!ids.length) return { roles, users: [], merged };
       const people = await transaction
         .select({
           id: user.id,
@@ -138,6 +160,7 @@ export async function readPeopleDirectory(): Promise<PeopleDirectory> {
             .sort(),
           since: since.get(person.id)!,
         })),
+        merged,
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -166,11 +189,23 @@ function canonical(value: unknown): string {
  * after a lost response safe: it returns the person's current roles without applying the
  * command again, even if the actor's access has changed since.
  */
-export async function changePeopleRoles(input: PeopleCommand): Promise<PeopleCommandResult> {
-  const receiptId = `people-command:${input.id}`;
+export async function changePeopleRoles(command: PeopleCommand): Promise<PeopleCommandResult> {
+  // People may still name someone by a subject that was merged into another user
+  // (`account-merge.ts`) until it hears of the merge; that subject is the other user now. Read
+  // again under the lock, since a merge may land meanwhile. The receipt keeps the command as
+  // sent, so a retry is recognized either way.
+  const resolve = async (reader: Reader) => {
+    const [sub, actor] = await Promise.all([
+      resolveSubject(command.sub, reader).then((id) => id ?? command.sub),
+      resolveSubject(command.actor, reader).then((id) => id ?? command.actor),
+    ]);
+    return { ...command, sub, actor };
+  };
+  const receiptId = `people-command:${command.id}`;
   const current = async (reader: Reader) => {
     const catalog = await readCatalog(reader);
-    return peopleCommandResult(catalog, await assignedRoleKeys(input.sub, catalog, reader));
+    const { sub } = await resolve(reader);
+    return peopleCommandResult(catalog, await assignedRoleKeys(sub, catalog, reader));
   };
   // Must run after the lock: a concurrent attempt of the same command may be committing.
   const replay = async (reader: Reader) => {
@@ -179,7 +214,7 @@ export async function changePeopleRoles(input: PeopleCommand): Promise<PeopleCom
       .from(rbacAuditEvent)
       .where(eq(rbacAuditEvent.id, receiptId));
     if (!receipt) return null;
-    if (receipt.operation !== "people.roles" || canonical(receipt.before) !== canonical(input))
+    if (receipt.operation !== "people.roles" || canonical(receipt.before) !== canonical(command))
       throw new RbacError(409, "This command ID was already used with different input.");
     // The current roles, not those of the receipt: a later change must not be undone in People.
     return current(reader);
@@ -200,12 +235,14 @@ export async function changePeopleRoles(input: PeopleCommand): Promise<PeopleCom
   if (receipt) return transaction(async (tx) => (await replay(tx))!);
 
   // Before the membership refresh, which throws a plain error for an unknown person.
-  const [known] = await db.select({ id: user.id }).from(user).where(eq(user.id, input.actor));
+  const early = await resolve(db);
+  const [known] = await db.select({ id: user.id }).from(user).where(eq(user.id, early.actor));
   if (!known) throw new RbacError(403, "The acting person has no account here.");
-  await refreshIdentityMembership(input.actor);
+  await refreshIdentityMembership(early.actor);
   return transaction(async (tx) => {
     const replayed = await replay(tx);
     if (replayed) return replayed;
+    const input = await resolve(tx);
     const catalog = await readCatalog(tx);
     const [actor] = await tx.select({ id: user.id }).from(user).where(eq(user.id, input.actor));
     if (!actor) throw new RbacError(403, "The acting person has no account here.");
@@ -276,7 +313,7 @@ export async function changePeopleRoles(input: PeopleCommand): Promise<PeopleCom
       actorId: input.actor,
       operation: "people.roles",
       targetId: input.sub,
-      before: input,
+      before: command,
       after: plan.result,
     });
     return plan.result;

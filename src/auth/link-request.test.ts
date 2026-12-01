@@ -5,6 +5,7 @@ import {
   linkAttemptValue,
   linkErrorFromCallback,
   linkPagePath,
+  linkRequestFromPath,
   linkReturn,
   trustedReturnTo,
   withLinkOutcome,
@@ -212,5 +213,29 @@ describe("linkPagePath", () => {
       result: "linked",
     });
     expect(linkPagePath({ method: "google" })).toBe("/link?method=google");
+  });
+});
+
+describe("linkRequestFromPath", () => {
+  it("reads back the request a link page path was made from", () => {
+    const request = {
+      method: "pn-entra" as const,
+      clientId: "dashboard",
+      returnTo: "https://admin.polinetwork.org/me?tab=setup&x=1",
+    };
+    expect(linkRequestFromPath(linkPagePath(request, "linked"))).toEqual(request);
+    expect(linkRequestFromPath(linkPagePath({ method: "google" }))).toEqual({
+      method: "google",
+      clientId: undefined,
+      returnTo: undefined,
+    });
+  });
+
+  it("is null for any other page, another site, or an unknown method", () => {
+    expect(linkRequestFromPath("/")).toBeNull();
+    expect(linkRequestFromPath("/error?error=x")).toBeNull();
+    expect(linkRequestFromPath("/link?method=passkey")).toBeNull();
+    expect(linkRequestFromPath("//evil.example/link?method=google")).toBeNull();
+    expect(linkRequestFromPath("https://evil.example/link?method=google")).toBeNull();
   });
 });

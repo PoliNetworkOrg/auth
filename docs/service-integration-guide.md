@@ -152,9 +152,40 @@ On the service side, follow the backend (`backend/src/idp/`):
 | `verifyAccessToken(token, { issuer, audience, keyStore })`      | returns `{ kind, clientId, sub, scopes, claims }`                                                      |
 | `resolveActor(verified, { actorHeader, actAsScope, snapshot })` | the request's `Actor`: `service`, `telegram` or `user`                                                 |
 | `accessSnapshot({ url, tokens, projection, persistence })`      | polled local copy; `has(actor, permission)` denies for services, unknown subjects and a stale snapshot |
-| `createAccessEventHandler({ … })`                               | Fetch handler for the IdP's events, mounted on an internal path                                        |
+| `createAccessEventHandler({ … })`                               | Fetch handler for the IdP's events, mounted on an internal path; `onAccountMerged` for merges (§5.1)   |
 
 Enforcement is deny-by-default: every operation declares its scope and permission per kind of caller, as in `backend/src/trpc.ts` (`policy()`) and `backend/src/idp/policies.ts`.
+
+### 5.1 Account merges
+
+One person can have two users in Auth, and merge them ([README](../README.md#merging-two-users)): user B becomes part of user A, and B no longer exists. B's `sub` doesn't come back as anyone else: it becomes an alias of A. Anything a service stores by subject that must keep working (a link to the person, a membership, a grant) has to follow the merge; columns that only record who did something can stay as they are and resolve the alias when shown.
+
+Auth announces each merge to the backend with a Security Event Token, through the same dispatcher, retries and endpoint as access changes (`POST` to `OAUTH_BACKEND_EVENTS_URL`, `Content-Type: application/secevent+jwt`, signed with the IdP's keys, `aud` the backend resource):
+
+```json
+{
+  "iss": "https://auth.polinetwork.org/api/auth",
+  "aud": "<OAUTH_BACKEND_RESOURCE_URI>",
+  "jti": "account-merged-6f1c…",
+  "iat": 1795900000,
+  "exp": 1795900060,
+  "events": {
+    "https://schemas.polinetwork.org/events/account-merged": {
+      "from": "<B's sub>",
+      "into": "<A's sub>"
+    }
+  }
+}
+```
+
+- **Answer `202`** once the merge is applied. Anything else, or no answer within 8 seconds, is retried with backoff (up to a minute between attempts), indefinitely.
+- **A retry is a replay:** it carries the same `jti`. Handle each `jti` once, and make applying the same `{ from, into }` twice harmless.
+- **In order, one at a time.** A later merge can build on an earlier one (B into A, then A into C), so Auth doesn't send the next merge until the previous one was accepted. A receiver that keeps refusing one event holds back every merge after it.
+- **`into` is always a live user when the event is created.** By the time it arrives, it may itself have been merged into someone else; its own event follows.
+- **Usually before the snapshot shows it, never guaranteed.** A gains B's roles and evidence and B disappears from the snapshot. Auth holds the `access-changed` event back while a merge event is being tried, so the merge event normally arrives first. But a scheduled snapshot poll can read the merged state before either event is delivered, and after 5 failed attempts at the oldest merge (about a minute) access changes go ahead anyway. Expect B to vanish from the snapshot before its merge event: keep what you key on B until the event repoints it, rather than treating a subject missing from the snapshot as deleted.
+- **With `auth-kit`:** from 1.4.0, pass `onAccountMerged({ jti, from, into })` to `createAccessEventHandler`. It verifies the token, calls you, and answers `202` when your promise resolves or `503` when it rejects or takes longer than `mergeTimeoutMs` (6 s). Without that option `auth-kit` answers `400`, and every merge is retried for ever.
+- **People commands** that still name B (sent before the event was handled) are applied to A.
+- **The People directory names pending merges.** `GET /api/internal/people-roles` lists, in `merged`, every merge whose event the backend hasn't accepted yet, oldest first and as the events will say. The users it lists already show the result, so apply those merges before reconciling roles: a read that arrives before the event must not end the roles of B's record.
 
 ## 6. Keys and rotation
 
@@ -185,13 +216,15 @@ https://auth.polinetwork.org/link?method=telegram&client_id=<client id>&return_t
 3. **Otherwise:** a confirmation card, "{application} asks you to link your Telegram account to PoliNetwork Auth", with **Link Telegram** and **Not now**. Nothing starts without that click.
 4. **After the provider:** a redirect to `return_to`, with one of these query parameters added (any `linked` or `link_error` already there is replaced). Auth goes back by itself only when the person clicked **Link** in this browser, for the same method and `return_to`, in the last 10 minutes. Otherwise, as when the result needs explaining, it shows the result with **Back to {application}**, which adds the same parameter:
 
-| Result                      | Meaning                                                                                                                                                |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `linked=<method>`           | The method is linked, or already was. Refresh whatever you read from the person's identity (the Telegram ID in `polinetwork_telegram_id`, membership). |
-| `link_error=cancelled`      | The person chose **Not now**, or cancelled at the provider. Nothing changed; don't show an error.                                                      |
-| `link_error=account_in_use` | That login already belongs to another PoliNetwork Auth user. Auth explains this before sending the person back.                                        |
-| `link_error=unavailable`    | This deployment can't link that method right now.                                                                                                      |
-| `link_error=failed`         | Anything else. The person can try again.                                                                                                               |
+| Result                      | Meaning                                                                                                                                                     |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `linked=<method>`           | The method is linked, or already was. Refresh whatever you read from the person's identity (the Telegram ID in `polinetwork_telegram_id`, membership).      |
+| `link_error=cancelled`      | The person chose **Not now**, or cancelled at the provider. Nothing changed; don't show an error.                                                           |
+| `link_error=account_in_use` | That login already belongs to another PoliNetwork Auth user, and the two couldn't be merged (see below). Auth explains this before sending the person back. |
+| `link_error=unavailable`    | This deployment can't link that method right now.                                                                                                           |
+| `link_error=failed`         | Anything else. The person can try again.                                                                                                                    |
+
+**A login that belongs to another user.** When the method is Google or PoliNetwork APS and the login already belongs to another PoliNetwork Auth user, Auth offers to merge that user into the signed-in one ([README](../README.md#merging-two-users)) on its own page, `/merge`, which names the application. Once merged, the person comes back with `linked=<method>`; with **Not now**, with `link_error=cancelled`; when the two can't be merged, Auth explains why and **Back to {application}** returns `link_error=account_in_use` (or `link_error=failed` when Microsoft Entra couldn't confirm the other account's groups, which may work on a retry). The signed-in person's `sub` doesn't change, but the other user's does: services learn of it from the `account-merged` event (§5.1). Telegram never leads to a merge: linking someone else's Telegram returns `account_in_use`.
 
 **Trust:** `return_to` counts only for an enabled application registered from the application pages, and only on the origin of one of its redirect URIs. Clients that agents registered for themselves never count. When `client_id` is missing or unknown, or `return_to` doesn't match, the page names no application and keeps the person on PoliNetwork Auth: it never redirects to an address the application didn't register. The outcome is not a proof: the app must read the person's identity again (UserInfo, a refreshed token or the backend), not trust `linked` on its own.
 
