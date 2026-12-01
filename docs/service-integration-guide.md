@@ -185,6 +185,7 @@ Auth announces each merge to the backend with a Security Event Token, through th
 - **Usually before the snapshot shows it, never guaranteed.** A gains B's roles and evidence and B disappears from the snapshot. Auth holds the `access-changed` event back while a merge event is being tried, so the merge event normally arrives first. But a scheduled snapshot poll can read the merged state before either event is delivered, and after 5 failed attempts at the oldest merge (about a minute) access changes go ahead anyway. Expect B to vanish from the snapshot before its merge event: keep what you key on B until the event repoints it, rather than treating a subject missing from the snapshot as deleted.
 - **With `auth-kit`:** from 1.4.0, pass `onAccountMerged({ jti, from, into })` to `createAccessEventHandler`. It verifies the token, calls you, and answers `202` when your promise resolves or `503` when it rejects or takes longer than `mergeTimeoutMs` (6 s). Without that option `auth-kit` answers `400`, and every merge is retried for ever.
 - **People commands** that still name B (sent before the event was handled) are applied to A.
+- **The People directory names pending merges.** `GET /api/internal/people-roles` lists, in `merged`, every merge whose event the backend hasn't accepted yet, oldest first and as the events will say. The users it lists already show the result, so apply those merges before reconciling roles: a read that arrives before the event must not end the roles of B's record.
 
 ## 6. Keys and rotation
 

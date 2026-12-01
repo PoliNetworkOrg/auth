@@ -209,6 +209,34 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       expect(directory.users.some((entry) => entry.sub === binder)).toBe(false);
     });
 
+    it("lists the merges the backend hasn't accepted yet, oldest first", async () => {
+      // B into A, then A into C: as the account-merged events will say, not as aliases resolve now.
+      const [b, a, c] = [`${team}-b`, `${team}-a`, `${team}-c`];
+      const { rows } = await pool.query<{ seq: string }>(
+        `INSERT INTO account_merge_outbox (event_id, from_subject, into_subject)
+         VALUES ($1, $2, $3), ($4, $3, $5) RETURNING seq`,
+        [`account-merged-${randomUUID()}`, b, a, `account-merged-${randomUUID()}`, c],
+      );
+      try {
+        const mine = (await readPeopleDirectory()).merged.filter((merge) =>
+          merge.from.startsWith(team),
+        );
+        expect(mine).toEqual([
+          { from: b, into: a },
+          { from: a, into: c },
+        ]);
+        // Once the backend accepted the first event, the dispatcher deletes its row.
+        await pool.query(`DELETE FROM account_merge_outbox WHERE seq = $1`, [rows[0]!.seq]);
+        expect(
+          (await readPeopleDirectory()).merged.filter((merge) => merge.from.startsWith(team)),
+        ).toEqual([{ from: a, into: c }]);
+      } finally {
+        await pool.query(`DELETE FROM account_merge_outbox WHERE seq = ANY($1)`, [
+          rows.map((row) => row.seq),
+        ]);
+      }
+    });
+
     it("lets idp:people:bind holders bind roles, only within the permissions they hold", async () => {
       await expect(
         setRolePeopleBinding(hr, roles[`${team}-plain`]!, `team:${team}x:member`),

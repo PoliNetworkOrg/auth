@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "../db/index";
 import { authorizationMutationLock } from "../db/security-lock";
-import { account, identityEvidence, rbacAuditEvent, role, user, userRole } from "../db/schema";
+import {
+  account,
+  accountMergeOutbox,
+  identityEvidence,
+  rbacAuditEvent,
+  role,
+  user,
+  userRole,
+} from "../db/schema";
 import { contactEmails } from "./contact-email";
 import { isNameVerified } from "./names";
 import { logAuthorizationDenial } from "./denial-log";
@@ -52,6 +60,13 @@ export type PeopleDirectory = {
      */
     since: Record<string, string>;
   }[];
+  /**
+   * Users merged into another whose `account-merged` event the backend hasn't accepted yet,
+   * oldest first, exactly as those events will say. `users` already shows the result (`from`
+   * is gone, `into` holds its roles), so People applies these first: a read that arrives
+   * before the event must not end the roles of `from`'s record.
+   */
+  merged: { from: string; into: string }[];
 };
 
 /**
@@ -65,7 +80,13 @@ export async function readPeopleDirectory(): Promise<PeopleDirectory> {
       const catalog = await readCatalog(transaction);
       const roles = describePeopleBoundRoles(catalog);
       const boundKeys = new Set(roles.map((entry) => entry.key));
-      if (!roles.length) return { roles, users: [] };
+      // In the same snapshot as the roles: a merge is listed here until the backend accepted its
+      // event, so every read that already shows a merge's result also names the merge.
+      const merged = await transaction
+        .select({ from: accountMergeOutbox.fromSubject, into: accountMergeOutbox.intoSubject })
+        .from(accountMergeOutbox)
+        .orderBy(asc(accountMergeOutbox.seq));
+      if (!roles.length) return { roles, users: [], merged };
 
       const assignments = await transaction
         .select({ userId: userRole.userId, roleKey: role.key, assignedAt: userRole.assignedAt })
@@ -88,7 +109,7 @@ export async function readPeopleDirectory(): Promise<PeopleDirectory> {
         if (roles.length) held.set(userId, roles);
       }
       const ids = [...held.keys()];
-      if (!ids.length) return { roles, users: [] };
+      if (!ids.length) return { roles, users: [], merged };
       const people = await transaction
         .select({
           id: user.id,
@@ -139,6 +160,7 @@ export async function readPeopleDirectory(): Promise<PeopleDirectory> {
             .sort(),
           since: since.get(person.id)!,
         })),
+        merged,
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
