@@ -75,8 +75,7 @@ vi.mock("./providers", async (importOriginal) => {
 describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreSQL", () => {
   const pool = new Pool({ connectionString: process.env.RBAC_TEST_DATABASE_URL });
   const subjects: string[] = [];
-  /** Users signed in here: every offer this suite makes is for one of them. */
-  const users: string[] = [];
+  const offerIdentifiers: string[] = [];
 
   async function handle(request: Request) {
     const { auth } = await import("./index");
@@ -128,8 +127,11 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreS
     url.search = new URLSearchParams({ state, code: "code" }).toString();
     const response = await handle(new Request(url, { headers: session.headers() }));
     session.keep(response);
+    const location = new URL(response.headers.get("location") ?? "", BASE);
+    const offer = location.searchParams.get("offer");
+    if (location.pathname === "/merge" && offer) offerIdentifiers.push(`account-merge:${offer}`);
     expect(response.status).toBe(302);
-    return new URL(response.headers.get("location") ?? "", BASE);
+    return location;
   }
 
   /** Signs a new browser in with PoliNetwork APS as `subject`, creating the user. */
@@ -147,25 +149,20 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreS
         [subject],
       )
     ).rows;
-    users.push(owner!.user_id);
     return { session, userId: owner!.user_id };
   }
 
   afterAll(async () => {
-    await pool.query(
-      `DELETE FROM "user" WHERE id IN
-         (SELECT user_id FROM account WHERE account_id = ANY($1))`,
-      [subjects],
-    );
-    // Only this suite's offers, so it never removes another suite's.
-    await pool.query(
-      `DELETE FROM verification
-       WHERE identifier LIKE 'account-merge:%' AND value::jsonb ->> 'into' = ANY($1)`,
-      [users],
-    );
-    await pool.end();
-    const { db } = await import("../db/index");
-    await db.$client.end();
+    try {
+      await pool.query(
+        `DELETE FROM "user" WHERE id IN
+           (SELECT user_id FROM account WHERE account_id = ANY($1))`,
+        [subjects],
+      );
+      await pool.query(`DELETE FROM verification WHERE identifier = ANY($1)`, [offerIdentifiers]);
+    } finally {
+      await Promise.all([pool.end(), import("../db/index").then(({ db }) => db.$client.end())]);
+    }
   });
 
   const unique = () => `merge-link-${randomUUID().slice(0, 8)}`;

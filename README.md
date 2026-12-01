@@ -521,3 +521,7 @@ the matching `DB_*`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and admin bootstrap
 The suites that share `RBAC_TEST_DATABASE_URL` search the whole user table, so run them with
 `vp test --no-file-parallelism`, as CI does: in parallel, one suite's fixtures appear in
 another's results.
+
+Set `ACCOUNT_MERGE_TEST_DATABASE_URL` to a separate disposable migrated database for
+`account-merge.integration.test.ts`. That suite clears and drains the event queues to verify
+delivery order and retries.

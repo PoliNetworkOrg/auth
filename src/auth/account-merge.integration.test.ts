@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../env", () => {
   const url = new URL(
-    process.env.RBAC_TEST_DATABASE_URL ??
+    process.env.ACCOUNT_MERGE_TEST_DATABASE_URL ??
       "postgresql://postgres:test@localhost:55439/auth_security",
   );
   return {
@@ -46,16 +46,14 @@ vi.mock("./membership", () => ({
 }));
 // Session lookup reads test headers; Better Auth's session deletion deletes the rows. The merge,
 // its rules, SQL and transactions are real.
-vi.mock("./index", async () => {
-  const { Pool } = await import("pg");
-  const pool = new Pool({ connectionString: process.env.RBAC_TEST_DATABASE_URL });
+vi.mock("./index", () => {
   return {
     auth: {
       $context: Promise.resolve({
         internalAdapter: {
           deleteSessions: async (tokens: string[]) => {
             mocks.deletedSessions.push(...tokens);
-            await pool.query(`DELETE FROM session WHERE token = ANY($1)`, [tokens]);
+            await db.$client.query(`DELETE FROM session WHERE token = ANY($1)`, [tokens]);
           },
         },
       }),
@@ -94,9 +92,12 @@ import { getUserDetail } from "./user-directory";
 
 const root = "merge-root";
 const unique = (name: string) => `merge-${name}-${randomUUID().slice(0, 8)}`;
+const databaseUrl = process.env.ACCOUNT_MERGE_TEST_DATABASE_URL;
 
-describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with PostgreSQL", () => {
-  const pool = new Pool({ connectionString: process.env.RBAC_TEST_DATABASE_URL });
+// The dispatcher reads and drains the whole queue, so this suite owns its database.
+describe.skipIf(!databaseUrl)("account merges with PostgreSQL", () => {
+  const pool = new Pool({ connectionString: databaseUrl });
+  const offerIdentifiers: string[] = [];
   let telegramIds = 900_000_000;
 
   async function person(name = "Person") {
@@ -182,6 +183,7 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
     options: { callbackURL?: string; expired?: boolean } = {},
   ) {
     const token = randomUUID().replaceAll("-", "");
+    const identifier = `account-merge:${token}`;
     const value: MergeOffer = {
       into,
       from,
@@ -191,8 +193,9 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
     await pool.query(
       `INSERT INTO verification (id, identifier, value, expires_at)
        VALUES ($1, $2, $3, now() + ($4 || ' minutes')::interval)`,
-      [randomUUID(), `account-merge:${token}`, JSON.stringify(value), options.expired ? -1 : 10],
+      [randomUUID(), identifier, JSON.stringify(value), options.expired ? -1 : 10],
     );
+    offerIdentifiers.push(identifier);
     return token;
   }
 
@@ -235,18 +238,16 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("account merges with Postgr
   });
 
   afterAll(async () => {
-    await pool.query(`DELETE FROM "user" WHERE id LIKE 'merge-%'`);
-    await pool.query(`DELETE FROM role WHERE key LIKE 'merge-%'`);
-    await pool.query(`DELETE FROM identity_evidence WHERE subject LIKE 'merge-%'`);
-    await pool.query(`DELETE FROM oauth_client WHERE client_id LIKE 'merge-%'`);
-    // Only this suite's offers, so it never removes another suite's.
-    await pool.query(
-      `DELETE FROM verification
-       WHERE identifier LIKE 'account-merge:%' AND value::jsonb ->> 'into' LIKE 'merge-%'`,
-    );
-    await pool.query(`DELETE FROM account_merge_outbox`);
-    await pool.end();
-    await db.$client.end();
+    try {
+      await pool.query(`DELETE FROM "user" WHERE id LIKE 'merge-%'`);
+      await pool.query(`DELETE FROM role WHERE key LIKE 'merge-%'`);
+      await pool.query(`DELETE FROM identity_evidence WHERE subject LIKE 'merge-%'`);
+      await pool.query(`DELETE FROM oauth_client WHERE client_id LIKE 'merge-%'`);
+      await pool.query(`DELETE FROM verification WHERE identifier = ANY($1)`, [offerIdentifiers]);
+      await pool.query(`DELETE FROM account_merge_outbox`);
+    } finally {
+      await Promise.all([pool.end(), db.$client.end()]);
+    }
   });
 
   it("merges a PoliNetwork APS user into a Google user, with everything they hold", async () => {
