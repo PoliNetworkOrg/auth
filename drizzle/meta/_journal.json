@@ -176,6 +176,34 @@
       "when": 1793645548698,
       "tag": "0024_presidente_segretario_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1794706053861,
+      "tag": "0025_student_verification_daily_limit",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1795812901846,
+      "tag": "0026_account_provider_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1795871174455,
+      "tag": "0027_user_names",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1795999921829,
+      "tag": "0028_account_merge",
+      "breakpoints": true
     }
   ]
 }

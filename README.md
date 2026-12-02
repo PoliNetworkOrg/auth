@@ -71,15 +71,16 @@ The environment changes are:
 
 Authorization uses a fixed one-minute Graph cache and five-second lookup deadline, with
 no new environment knobs. Configure the PN application with Graph `GroupMember.Read.All`
-application permission and tenant admin consent. A failed lookup grants no group access;
+application permission and tenant admin consent (and `User.Read.All`, or the name optional
+claims, for [names](#names)). A failed lookup grants no group access;
 the local break-glass IDs remain usable. Partial provider/mail credentials and malformed
 security settings now fail validation before migrations run.
 
 ## Connect identities
 
-Sign in with Google or PoliNetwork Entra, then connect Telegram and a Polimi student email from the account page. Accounts are keyed by verified issuer and subject, with a database uniqueness constraint. Matching emails never merge users. Account links can have different email addresses. The last login method cannot be disconnected.
+Sign in with Google or PoliNetwork Entra, then connect Telegram and a Polimi student email from the account page. Accounts are keyed by verified issuer and subject, with a database uniqueness constraint. Matching emails never merge users: [merging two users](#merging-two-users) takes proof of owning both. Account links can have different email addresses. The last login method cannot be disconnected. Applications can send a person to link one method and get them back through `/link` ([integration guide, §7](docs/service-integration-guide.md#7-ask-someone-to-link-a-login-method)).
 
-The prototype uses synthetic, unverified addresses under `identity.invalid` when an OAuth provider does not provide a usable login email. Email login is disabled. Email delivery is only used to prove ownership of a `@mail.polimi.it` address. If two accounts already belong to separate local users, they cannot be combined through linking; a future ownership-verified merge process is needed.
+The prototype uses synthetic, unverified addresses under `identity.invalid` when an OAuth provider does not provide a usable login email. Email login is disabled. Email delivery is only used to prove ownership of a `@mail.polimi.it` address.
 
 Register these callback URLs, replacing the origin with your deployment:
 
@@ -92,6 +93,32 @@ Register these callback URLs, replacing the origin with your deployment:
 PoliNetwork Entra uses a tenant-specific registration, not the `common` tenant. Only members of the tenant can use it: B2B guests (for example someone invited with a `@mail.polimi.it` address) get tokens from our tenant too, so the app registration must add the `acct` optional claim to the ID token, and sign-ins whose token lacks `acct: 0` are refused. Add the claim before deploying, or every PoliNetwork Entra sign-in fails. Google and PoliNetwork Entra are login providers. Telegram uses the official OIDC authorization-code flow with PKCE and RS256 ID tokens, but the server only permits it through the account-linking flow. Configure its allowed origin and callback in BotFather. Its bot user ID comes from the signed `id` claim, separately from its OIDC `sub`.
 
 Polimi verification accepts only the exact `mail.polimi.it` domain. Codes contain six digits, expire after 10 minutes, allow five attempts, and cannot be resent for 60 seconds. The cooldown applies to both the user and recipient and survives failed guesses, consumption, and failed delivery. The database stores only an HMAC of each code. Successful verification creates a `polimi-email` account link and grants student status for `STUDENT_VERIFICATION_TTL_DAYS`.
+
+### Merging two users
+
+One person can end up with two users, for example after signing in once with PoliNetwork APS and once with Google. Matching emails still never merge them. Instead, when someone signed in as user **A** links a Google or PoliNetwork APS login that belongs to user **B**, from the account page or `/link`, Auth offers to merge B into A (`src/auth/account-merge.ts`) instead of refusing:
+
+- **Proof of both.** The provider round-trip for B's login just happened, and owning any login of a user means being able to sign in as them, so this is as strong as signing in twice. A's session must be fresh (signed in within the last 24 hours, Better Auth's fresh age); otherwise `/merge` asks to sign in again as A. The offer lasts 10 minutes and works once, only for A.
+- **Telegram never starts a merge.** It can't be used to sign in, so owning B's Telegram doesn't prove B is yours. Linking it still fails as before, and the page says to link B's Google or PoliNetwork APS instead, which merges B's Telegram too.
+- **Confirmation.** `/merge` lists what moves from B: login methods, Telegram and Polimi email with the evidence they carry, passkeys, roles (those A already holds aren't added twice) and applications. It says B stops existing and that A's [name rules](#names) apply afterwards: a PoliNetwork APS account that came from B sets A's names from the directory.
+- **Refused, with an explanation,** when A and B each have a different account of the same method (Google, PoliNetwork APS, Telegram or Polimi email: a person has at most one of each; unlink one first), or when B is a Master Admin or holds any `idp:*` permission through a role, given by hand or built in (such as Direttivo). Such an account can't be merged into another; the person can merge the other way round (signed in as B, linking A's login) or ask the IT team. B's administrators group membership is checked with Graph at that moment; if Graph can't answer, the page offers to try again.
+- **One transaction,** under the lock RBAC and account changes take, with the rules checked again (and A's accounts once more after the move, because Better Auth links accounts without that lock): B's accounts, passkeys and applications move to A; B's roles move with their `assignedBy`; B's sessions end through Better Auth, revoking the apps' tokens from them; B's subject is written to `merged_subject` as an alias of A (aliases of earlier merges into B follow it); B is deleted; and a `user.merge` audit event on A records both IDs and what moved.
+- **The backend** gets an `account-merged` event through the access dispatcher, which holds back the access change the merge causes until that event is accepted (or has failed 5 times); a snapshot poll may still see the merge first ([integration guide, §5.1](docs/service-integration-guide.md#51-account-merges)).
+
+B's old ID keeps resolving to A: the user page and the MCP `get_user` tool show A for it (listing it under merged IDs), role assignments and People commands sent for it land on A, and `assignedBy` names whoever it is now.
+
+### Names
+
+Every person has a first name (`given_name`), a last name (`family_name`) and a `name_source`; `name` stays their join. The rules are in `src/auth/names.ts`:
+
+- **PoliNetwork APS (`entra`):** while a PoliNetwork Entra account is linked, the names are the directory's `givenName` and `surname`, set again when the account is linked and at every sign-in (a PoliNetwork Entra sign-in reads the directory each time; Google and passkey sign-ins read it through Graph when the last read is over an hour old). Only names the directory supplied are verified (`name_confirmed_at` set); until then the stored parts are an unverified guess. The person can't edit them here: the account page shows them as managed by PoliNetwork APS. Unlinking the account keeps the name, as self-declared.
+- **Self-declared (`self`):** everyone else. Google's profile name is only a suggestion. The first app sign-in stops at `/setup` (before the passkey offer, keeping the app's sign-in going) to confirm a real first and last name, prefilled from Google's `given_name`/`family_name`; someone signing in to this site directly confirms it on the account page. Afterwards **Edit name** on the account page changes it at most 3 times in 30 days. `/update-user` stays closed.
+
+Names typed by people accept letters of any script with their accents, spaces, apostrophes, hyphens and periods, up to 50 characters each. Every change is in the audit log with the names before and after: `user.name.confirm` and `user.name.edit` by the person, `user.name.entra` (actor `system`) when the directory set it, `user.name.release` on unlinking.
+
+The directory's names come from the ID token's `given_name` and `family_name` optional claims when the app registration adds them (Token configuration › Add optional claim › ID), otherwise from Microsoft Graph (`/users/{id}?$select=givenName,surname`), which needs the **User.Read.All** application permission with admin consent on the PN app. Configure at least one. When neither answers, the stored names stay, and a new account starts from a guess at Entra's display name, unverified until a later sign-in reads the directory.
+
+The `0027` migration splits every existing `name` as a best guess (the last word, with particles such as "De" or "van der", is the last name). People with a PoliNetwork Entra account become `entra`, unverified: the first sign-in whose directory read succeeds (ID token claims or Graph) replaces the guess with the directory's names and marks them verified. Until then the guess stays. Everyone else confirms theirs at their next app sign-in.
 
 Email delivery uses the same Microsoft Graph client-credential setup as the current backend. The Azure application needs the Graph `Mail.Send` application permission and permission to send as `AZURE_EMAIL_SENDER`. These Azure credentials belong to the mail sender; they do not require access to Polimi Entra.
 
@@ -161,6 +188,12 @@ Note that inheritance crosses this line in one direction. If you make a role you
 inherit from `Socio`, everyone holding your role also reports the `socio` role and its
 permissions, whether or not Entra says they are a member. Inherit from a built-in role only
 when that is what you mean.
+
+So only a Master Admin can make a role inherit from a built-in role, directly or through
+another role, give or take back a role that does, here or from People, or bind one to People.
+Holding `idp:roles:write`, `idp:roles:assign` and `idp:people:bind` is not enough. People
+still lets anyone give up a role they hold themselves, and anyone who may bind roles may
+unbind one, since neither gives anything.
 
 ### Permissions the identity provider defines itself
 
@@ -269,7 +302,8 @@ until it is granted, and it is guarded more strictly than any other change:
 - The permission is rechecked inside the same serialized transaction as the deletion.
 
 Deletion removes the person with their linked accounts, the identity evidence those
-accounts carried, passkeys, sessions, OAuth tokens and consents, and role assignments.
+accounts carried, passkeys, sessions, OAuth tokens and consents, role assignments, and the
+IDs of other users [merged into them](#merging-two-users).
 Applications stay in the shared pool. Tokens already issued expire within minutes. The
 `rbac_audit_event` row records the actor, which kinds of account were linked, and the
 states, roles and permissions removed, without names, emails or external identifiers,
@@ -297,7 +331,7 @@ snapshot for the future backend integration; no current caller uses it yet.
 
 The production issuer is `https://auth.polinetwork.org/api/auth`. Discovery is available at `https://auth.polinetwork.org/api/auth/.well-known/openid-configuration`.
 
-Supported scopes are `openid`, `profile`, `polinetwork:identity`, and `offline_access`. The custom scope adds the identity endpoint URL from `BETTER_AUTH_URL` to ID tokens, access tokens, and UserInfo. It also adds top-level claims for consumers that cannot read the URL-named object. Access tokens carry them only when they are JWTs, which happens when the request names a resource (audience); without one the access token is opaque and clients cannot read it, so read the claims from the ID token (request `openid`) or from UserInfo instead. With the default public origin, the claims are:
+Supported scopes are `openid`, `profile`, `polinetwork:identity`, and `offline_access`. `profile` gives `name`, `picture`, and `given_name` and `family_name` from the stored names ([Names](#names)), not a split of `name`. The custom scope adds the identity endpoint URL from `BETTER_AUTH_URL` to ID tokens, access tokens, and UserInfo. It also adds top-level claims for consumers that cannot read the URL-named object. Access tokens carry them only when they are JWTs, which happens when the request names a resource (audience); without one the access token is opaque and clients cannot read it, so read the claims from the ID token (request `openid`) or from UserInfo instead. With the default public origin, the claims are:
 
 ```json
 {
@@ -312,6 +346,7 @@ Supported scopes are `openid`, `profile`, `polinetwork:identity`, and `offline_a
   "polinetwork_permissions": "membership:read student:verified",
   "polinetwork_permission_list": ["membership:read", "student:verified"],
   "polinetwork_telegram_id": "123456789",
+  "polinetwork_name_verified": true,
   "groups": ["socio", "student"]
 }
 ```
@@ -325,6 +360,8 @@ spaces between values and are empty strings when no values apply, as is
 `polinetwork_telegram_id` when no Telegram account is linked. The `/api/identity` response
 keeps the object format shown inside the URL-named claim.
 
+`polinetwork_name_verified` is `true` only when the name was read from the association's directory (PoliNetwork APS), and `false` when the person declared it or it's still a guess: show such a name as self-declared wherever it matters who someone is.
+
 `polinetwork_permission_list` repeats `permissions` as a top-level array for consumers
 that can match only a flat list claim, such as oauth2-proxy (`--oidc-groups-claim`), which
 can neither split a string nor reach into the URL-named claim.
@@ -335,11 +372,11 @@ keys cannot change; renaming a custom role's key breaks policies that match the 
 
 Managing applications needs the `idp:applications:write` permission, so it can be given to any role. Master Admin holds it only through explicit deployment configuration. To use a Microsoft 365 administrators group distinct from Soci, set `PN_ENTRA_OIDC_ADMIN_GROUP_ID` to that group's object ID: only its direct members, checked through the same Graph credentials, keep it. Graph answers are cached for at most 60 seconds from lookup start per user; a failed check denies access instead of caching. `IDP_ADMIN_USER_IDS` remains a break-glass allowlist of local user IDs that always pass. Being a socio never confers administration by itself.
 
-Dynamic registration is open to AI agents only, for the [MCP server](#mcp-server). Client-credentials grants are available when both OAuth resource identifiers are configured. Administrators manage every client at `/applications`. New applications go through a step-by-step wizard (Basics, Usage, Authentication, Access, then a review) with a summary that fills in as each step is completed; existing ones are edited on a settings page with a save bar. The app either signs people in, acts as itself (client credentials), or both, and that choice decides the credentials it may use: a client secret (shown once), a private key (a public Ed25519 or P-256 JWKS for `private_key_jwt`), or, for apps that only sign people in, none (public, PKCE only). Redirect URIs, the scopes people are asked for, and the PoliNetwork API scopes granted for signed-in people and for the app itself are chosen separately. Resource links follow the granted API scopes automatically. Everything except the client ID can be changed after creation, including the credential type: switching to a secret issues a new one, shown once, and switching away from a secret or key revokes it. Administrators can also rotate secrets, pause sign-ins by disabling an app, skip the consent screen for first-party apps, and delete apps. All administrators share one client pool (the plugin's `clientReference` is a fixed value), so clients are not tied to whoever created them. Redirect URIs follow the provider's rules, chosen per application as "Public https URLs only" (`application_type: web`) or "Also localhost and app schemes" (`native`: `http://localhost`, `http://127.0.0.1`, `http://[::1]`, or a reverse-domain custom scheme). Server functions in `src/auth/oidc.functions.ts` back the pages, including secret rotation and deletion. API access (backend and `idp:access:read` scopes, the client-credentials grant, and resource links) requires Master Admin, and so does any change to a client that has it. Creating a client and every change to an existing one check that rule and write in one transaction that holds the RBAC write lock, so a writer's rotation or deletion either finishes before a concurrent promotion or is refused after it. New clients are inserted directly, in the row format the provider uses, because its admin create endpoint needs a browser session and writes outside the lock. The provider's own client mutation endpoints (`/oauth2/create-client`, `/oauth2/update-client`, `/oauth2/delete-client`, `/oauth2/client/rotate-secret`) are disabled over HTTP and refused to server-side callers, because they check and write in separate statements outside that lock; resources are linked only by saving an application.
+Dynamic registration is open to AI agents only, for the [MCP server](#mcp-server). Client-credentials grants are available when both OAuth resource identifiers are configured. Administrators manage every client at `/applications`. New applications go through a step-by-step wizard (Basics, Usage, Authentication, Access, then a review) with a summary that fills in as each step is completed; existing ones are edited on a settings page with a save bar. The app either signs people in, acts as itself (client credentials), or both, and that choice decides the credentials it may use: a client secret (shown once), a private key (a public Ed25519 or P-256 JWKS for `private_key_jwt`), or, for apps that only sign people in, none (public, PKCE only). Redirect URIs, the scopes people are asked for, and the PoliNetwork API scopes granted for signed-in people and for the app itself are chosen separately. Resource links follow the granted API scopes automatically. Everything except the client ID can be changed after creation, including the credential type: switching to a secret issues a new one, shown once, and switching away from a secret or key revokes it. Administrators can also rotate secrets, pause sign-ins by disabling an app, skip the consent screen for first-party apps, and delete apps. All administrators share one client pool (the plugin's `clientReference` is a fixed value), so clients are not tied to whoever created them. Redirect URIs follow the provider's rules, chosen per application as "Public https URLs only" (`application_type: web`) or "Also localhost and app schemes" (`native`: `http://localhost`, `http://127.0.0.1`, `http://[::1]`, or a reverse-domain custom scheme). Server functions in `src/auth/oidc.functions.ts` back the pages, including secret rotation and deletion. API access (backend and `idp:access:read` scopes, the client-credentials grant, and resource links) requires Master Admin, and so does any change to a client that has it. Creating a client and every change to an existing one check that rule and write in one transaction that holds the RBAC write lock, so a writer's rotation or deletion either finishes before a concurrent promotion or is refused after it. New clients are inserted directly, in the row format the provider uses, because its admin create endpoint needs a browser session and writes outside the lock. The provider's own client mutation endpoints (`/oauth2/create-client`, `/oauth2/update-client`, `/oauth2/delete-client`, `/oauth2/client/rotate-secret`, `/oauth2/client/rotate-keys`) are disabled over HTTP and refused to server-side callers, because they check and write in separate statements outside that lock; resources are linked only by saving an application.
 
 ### Phase 1 backend access snapshot
 
-Set `OAUTH_BACKEND_RESOURCE_URI` and `OAUTH_INTERNAL_RESOURCE_URI` to distinct HTTPS audience identifiers, then set `OAUTH_BACKEND_CLIENT_ID` to the registered backend snapshot-pull client's ID. A client-credentials token for the internal resource needs `idp:access:read`; the authenticated client ID selects the reviewed `backend` projection. `GET /api/internal/access-snapshot` returns a versioned list of subjects with backend permissions and effective roles, their individual expiry times, linked Telegram IDs and Microsoft 365 object IDs, plus the names of every role and backend permission. An exact `If-None-Match` match returns `304`; a new Graph observation changes the ETag even if membership is unchanged. Unknown clients and missing audience or scope are rejected.
+Set `OAUTH_BACKEND_RESOURCE_URI` and `OAUTH_INTERNAL_RESOURCE_URI` to distinct HTTPS audience identifiers, then set `OAUTH_BACKEND_CLIENT_ID` to the registered backend snapshot-pull client's ID. A client-credentials token for the internal resource needs `idp:access:read`; the authenticated client ID selects the reviewed `backend` projection. `GET /api/internal/access-snapshot` returns a versioned list of subjects with backend permissions and effective roles, their individual expiry times, linked Telegram IDs and Microsoft 365 object IDs, whether their name is verified (`nameVerified`), plus the names of every role and backend permission. An exact `If-None-Match` match returns `304`; a new Graph observation changes the ETag even if membership is unchanged. Unknown clients and missing audience or scope are rejected.
 
 Entra direct-membership observations are stored by group. A pull lists a group through Graph only if no replica has observed it in the last 15 seconds, and concurrent pulls on one replica share that listing. A failed Graph request preserves the last observation, marks that source degraded, and lets its permissions expire one hour after the last success. Student rights expire at the verification timestamp. Manual assignments do not expire. Telegram IDs are included only while the linked account exists, regardless of the Telegram ID token's expiry. Duplicate Telegram IDs are excluded from the projection.
 
@@ -355,9 +392,9 @@ New services follow [docs/service-integration-guide.md](docs/service-integration
 
 ### People roles
 
-The admin dashboard's People register gives people predetermined roles: those bound, on the role's page (People register card), to what holding them means in People. A role's holders are admins of the Telegram groups (`admin`), Capo Admins (`capo`), or members or the Lead of a team (`team:<key>:member`, `team:<key>:lead`, where the key is the dashboard's team key: `it`, `hr`, `design`, `intl` or `events`). Binding a role needs `idp:people:bind`, and, as when editing a role, only Master Admin can bind or unbind a role granting permissions they don't hold. Managed roles, and roles that carry any `idp:*` permission directly, through a parent or through an implication, can't be bound, and saving a role or permission that would give a bound role one is refused. Bind only one role to each meaning: `trusted-admin` inherits `admin`, so binding it as `admin` too makes giving `admin` ambiguous (409).
+The admin dashboard's People register gives people predetermined roles: those bound, on the role's page (People register card), to what holding them means in People. A role's holders are admins of the Telegram groups (`admin`), Capo Admins (`capo`), or members or the Lead of a team (`team:<key>:member`, `team:<key>:lead`, where the key is the dashboard's team key: `it`, `hr`, `design` or `events`). Binding a role needs `idp:people:bind`, and, as when editing a role, only Master Admin can bind or unbind a role granting permissions they don't hold. Only Master Admin can bind a role that inherits a built-in role (`socio`, `direttivo`, …), though anyone with `idp:people:bind` may unbind it. Managed roles, and roles that carry any `idp:*` permission directly, through a parent or through an implication, can't be bound, and saving a role or permission that would give a bound role one is refused. Bind only one role to each meaning: `trusted-admin` inherits `admin`, so binding it as `admin` too makes giving `admin` ambiguous (409).
 
-`GET /api/internal/people-roles` (backend client, `idp:access:read`) lists the bound roles, each with every permission it grants (`permissions`, through parent roles too) and its own binding followed by those it inherits (`bindings`), and everyone holding them by hand or through a parent role, with their name, directory email, Telegram ID and username, which of those roles they were given directly, and since when they hold each one (`since`, `YYYY-MM-DD`: the earliest of their current assignments conferring it). Unlike the access snapshot it includes roles that grant no permission. People without a login account are the backend's own: they never appear here.
+`GET /api/internal/people-roles` (backend client, `idp:access:read`) lists the bound roles, each with every permission it grants (`permissions`, through parent roles too), its own binding followed by those it inherits (`bindings`) and the built-in roles it also gives through inheritance (`builtInRoles`, sorted, usually empty), and everyone holding them by hand or through a parent role, with their name, first and last name (`givenName`, `familyName`), whether that name is verified (`nameVerified`: false when self-declared), directory email, Telegram ID and username, which of those roles they were given directly, and since when they hold each one (`since`, `YYYY-MM-DD`: the earliest of their current assignments conferring it). Unlike the access snapshot it includes roles that grant no permission. People without a login account are the backend's own: they never appear here. `merged` lists, oldest first, the merges whose `account-merged` event the backend hasn't accepted yet, as `{ from, into }` exactly as the events say: `users` already shows their result, so the backend applies them first (see [Merging two users](#merging-two-users)).
 
 `POST /api/internal/people-roles` (backend client, `idp:people:roles`) applies one People command `{ id, actor, sub, reason, changes }` on behalf of the dashboard user the backend authenticated. `sub` is always a login account. Each change names a desired state: `{ kind: "admin" | "capo", active }` or `{ kind: "team", team, role: "member" | "lead" | null }`. This IdP plans the concrete assignments against its own role graph and applies all of them or none: a concept with no bound role stays People's own and is skipped; it refuses with 409 when the mapping is ambiguous (not exactly one bound role to give), or when the requested state would still be held through another role (ending `admin` for a Capo Admin, say), rather than reporting a change that did not happen.
 
@@ -373,9 +410,9 @@ The backend only names the actor; this IdP resolves the actor's own access and r
   | `team:<key>:member` | `admin:access` + `people:write`, or the Lead of that team                |
   | `team:<key>:lead`   | `admin:access` + `people:appoint`                                        |
 
-- unless Master Admin, the actor holds every permission the role grants.
+- unless Master Admin, the actor holds every permission the role grants, and the role does not inherit a built-in role.
 
-The backend applies the same rules to assignments it keeps for records that aren't linked yet, which this IdP only sees when the record is linked: that is what each bound role's `permissions` and `bindings` are for.
+The backend applies the same rules to assignments it keeps for records that aren't linked yet, which this IdP only sees when the record is linked: that is what each bound role's `permissions`, `bindings` and `builtInRoles` are for. A role whose `builtInRoles` isn't empty may be given or taken back only by a Master Admin (anyone may still give up their own), so the backend should refuse those assignments from anyone else rather than accept one this IdP will refuse at link time.
 
 The response is the person's bound roles after the command (`held`, `assigned`) and the bound role list. Each assignment is audited as `role.assign`/`role.unassign` with `via: "people"`, the reason and the command ID, and the command itself as `people.roles` under `people-command:<id>`: repeating an ID with the same command, for example after a lost response, applies nothing again and returns the current roles, and repeating it with a different command is refused with 409.
 
@@ -393,7 +430,6 @@ Deploy this before the backend and dashboard that use it, then (PoliNetworkOrg/a
    | `capo-admin`                    | `capo`                                    |
    | `hr-member` / `hr-lead`         | `team:hr:member` / `team:hr:lead`         |
    | `design-member` / `design-lead` | `team:design:member` / `team:design:lead` |
-   | `intl-member` / `intl-lead`     | `team:intl:member` / `team:intl:lead`     |
    | `events-member` / `events-lead` | `team:events:member` / `team:events:lead` |
 
    Leave `trusted-admin` unbound: it inherits `admin` and stays assigned by hand. `it-core` and `it-lead` carry `idp:*` permissions, so they can't be bound; the IT team needs plain team roles of its own (see #79).
@@ -473,7 +509,7 @@ Set `RATE_LIMIT_TEST_DATABASE_URL` to a disposable migrated database to also run
 
 The integration suite covers discovery, anonymous rejection, current identity claims, denied client registration, unique account ownership, unlink revocation, and last-account protection. Role and permission resolution, hierarchy expansion, cycle refusal, and the protections around the built-in roles are covered by the unit tests in `src/auth/rbac.test.ts`. Live Google, Entra, Telegram, and Microsoft Graph email delivery require actual app registrations and have not been validated here.
 
-The auth schema was generated with the Better Auth CLI and includes the `account.issuer` field and issuer/subject unique index required by installed Better Auth 1.7.2. Review regeneration diffs: older CLI core schemas omit that field. Generate Drizzle SQL with `vp run db:generate` after any schema change.
+The auth schema was generated with the Better Auth CLI. `account.issuer` and its issuer/subject unique index are this app's own: Better Auth 1.7.0 to 1.7.2 wrote them, but from 1.7.3 it identifies accounts by provider and account ID (unique together in `account_provider_account_uidx`) and the app fills in the issuer itself (`src/auth/account-issuer.ts`), because identity evidence is keyed by it. Regenerating with the CLI drops the column, so review regeneration diffs. Generate Drizzle SQL with `vp run db:generate` after any schema change.
 
 References: [Better Auth OAuth provider](https://better-auth.com/docs/plugins/oauth-provider), [Generic OAuth](https://better-auth.com/docs/plugins/generic-oauth), [Telegram OIDC](https://core.telegram.org/bots/telegram-login).
 
@@ -482,3 +518,10 @@ The full RBAC security audit, findings, deployment changes and verification limi
 runs when `RBAC_TEST_DATABASE_URL` points to a disposable migrated database. To run all tests
 without skips, provide that variable together with the HTTP integration variables above and
 the matching `DB_*`, `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` and admin bootstrap configuration.
+The suites that share `RBAC_TEST_DATABASE_URL` search the whole user table, so run them with
+`vp test --no-file-parallelism`, as CI does: in parallel, one suite's fixtures appear in
+another's results.
+
+Set `ACCOUNT_MERGE_TEST_DATABASE_URL` to a separate disposable migrated database for
+`account-merge.integration.test.ts`. That suite clears and drains the event queues to verify
+delivery order and retries.

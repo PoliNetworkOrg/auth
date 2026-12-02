@@ -209,6 +209,34 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       expect(directory.users.some((entry) => entry.sub === binder)).toBe(false);
     });
 
+    it("lists the merges the backend hasn't accepted yet, oldest first", async () => {
+      // B into A, then A into C: as the account-merged events will say, not as aliases resolve now.
+      const [b, a, c] = [`${team}-b`, `${team}-a`, `${team}-c`];
+      const { rows } = await pool.query<{ seq: string }>(
+        `INSERT INTO account_merge_outbox (event_id, from_subject, into_subject)
+         VALUES ($1, $2, $3), ($4, $3, $5) RETURNING seq`,
+        [`account-merged-${randomUUID()}`, b, a, `account-merged-${randomUUID()}`, c],
+      );
+      try {
+        const mine = (await readPeopleDirectory()).merged.filter((merge) =>
+          merge.from.startsWith(team),
+        );
+        expect(mine).toEqual([
+          { from: b, into: a },
+          { from: a, into: c },
+        ]);
+        // Once the backend accepted the first event, the dispatcher deletes its row.
+        await pool.query(`DELETE FROM account_merge_outbox WHERE seq = $1`, [rows[0]!.seq]);
+        expect(
+          (await readPeopleDirectory()).merged.filter((merge) => merge.from.startsWith(team)),
+        ).toEqual([{ from: a, into: c }]);
+      } finally {
+        await pool.query(`DELETE FROM account_merge_outbox WHERE seq = ANY($1)`, [
+          rows.map((row) => row.seq),
+        ]);
+      }
+    });
+
     it("lets idp:people:bind holders bind roles, only within the permissions they hold", async () => {
       await expect(
         setRolePeopleBinding(hr, roles[`${team}-plain`]!, `team:${team}x:member`),
@@ -223,6 +251,44 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
         setRolePeopleBinding(binder, roles[`${team}-plain`]!, "capo:x"),
       ).rejects.toMatchObject({ status: 400 });
       expect(await setRolePeopleBinding(binder, roles[`${team}-plain`]!, null)).toMatchObject({
+        peopleBinding: null,
+      });
+    });
+
+    it("leaves binding a role that inherits a built-in role to Master Admin", async () => {
+      const studentish = await saveRole(root, {
+        key: `${team}-studentish`,
+        name: `${team}-studentish`,
+        description: "",
+        permissions: [],
+        parents: ["student"],
+      });
+      // The binder holds everything the role grants, so only the built-in parent stops them.
+      const verified = await saveRole(root, {
+        key: `${team}-verified`,
+        name: `${team}-verified`,
+        description: "",
+        permissions: ["student:verified"],
+        parents: [],
+      });
+      await assignRole(root, verified.id, binder);
+      const binding = `team:${team}y:member`;
+      await expect(setRolePeopleBinding(binder, studentish.id, binding)).rejects.toMatchObject({
+        status: 403,
+        message: expect.stringMatching(/Only a Master Admin.*because it also gives Student/),
+      });
+      expect(await setRolePeopleBinding(root, studentish.id, binding)).toMatchObject({
+        peopleBinding: binding,
+      });
+      // The backend learns that only a Master Admin may give it.
+      expect(
+        (await readPeopleDirectory()).roles.find((entry) => entry.key === studentish.key),
+      ).toMatchObject({ bindings: [binding], builtInRoles: ["student"] });
+      // Moving it to another concept is binding it again; unbinding it gives nothing.
+      await expect(
+        setRolePeopleBinding(binder, studentish.id, `team:${team}y:lead`),
+      ).rejects.toMatchObject({ status: 403 });
+      expect(await setRolePeopleBinding(binder, studentish.id, null)).toMatchObject({
         peopleBinding: null,
       });
     });
