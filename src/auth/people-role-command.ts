@@ -24,6 +24,7 @@ export const peopleCommandSchema = z
         z.discriminatedUnion("kind", [
           z.object({ kind: z.literal("admin"), active: z.boolean() }),
           z.object({ kind: z.literal("capo"), active: z.boolean() }),
+          z.object({ kind: z.literal("association"), active: z.boolean() }),
           z.object({
             kind: z.literal("team"),
             team: z.string().regex(/^[a-z0-9-]{1,32}$/),

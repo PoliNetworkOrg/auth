@@ -850,7 +850,7 @@ export function createMcpServer(principal: McpPrincipal) {
             .max(64)
             .nullable()
             .describe(
-              "admin (Telegram group admins), capo (Capo Admins), team:<key>:member or team:<key>:lead, with the dashboard's team key: it, hr, design or events.",
+              "admin (Telegram group admins), capo (Capo Admins), association (representatives of a student association, given on approval by holders of associations:review), team:<key>:member or team:<key>:lead, with the dashboard's team key: it, hr, design or events.",
             ),
         }),
         annotations: { idempotentHint: true },

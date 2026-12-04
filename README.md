@@ -392,11 +392,11 @@ New services follow [docs/service-integration-guide.md](docs/service-integration
 
 ### People roles
 
-The admin dashboard's People register gives people predetermined roles: those bound, on the role's page (People register card), to what holding them means in People. A role's holders are admins of the Telegram groups (`admin`), Capo Admins (`capo`), or members or the Lead of a team (`team:<key>:member`, `team:<key>:lead`, where the key is the dashboard's team key: `it`, `hr`, `design` or `events`). Binding a role needs `idp:people:bind`, and, as when editing a role, only Master Admin can bind or unbind a role granting permissions they don't hold. Only Master Admin can bind a role that inherits a built-in role (`socio`, `direttivo`, …), though anyone with `idp:people:bind` may unbind it. Managed roles, and roles that carry any `idp:*` permission directly, through a parent or through an implication, can't be bound, and saving a role or permission that would give a bound role one is refused. Bind only one role to each meaning: `trusted-admin` inherits `admin`, so binding it as `admin` too makes giving `admin` ambiguous (409).
+The admin dashboard's People register gives people predetermined roles: those bound, on the role's page (People register card), to what holding them means in People. A role's holders are admins of the Telegram groups (`admin`), Capo Admins (`capo`), representatives of a student association (`association`, see [Association representatives](#association-representatives)), or members or the Lead of a team (`team:<key>:member`, `team:<key>:lead`, where the key is the dashboard's team key: `it`, `hr`, `design` or `events`). Binding a role needs `idp:people:bind`, and, as when editing a role, only Master Admin can bind or unbind a role granting permissions they don't hold. Only Master Admin can bind a role that inherits a built-in role (`socio`, `direttivo`, …), though anyone with `idp:people:bind` may unbind it. Managed roles, and roles that carry any `idp:*` permission directly, through a parent or through an implication, can't be bound, and saving a role or permission that would give a bound role one is refused. Bind only one role to each meaning: `trusted-admin` inherits `admin`, so binding it as `admin` too makes giving `admin` ambiguous (409).
 
 `GET /api/internal/people-roles` (backend client, `idp:access:read`) lists the bound roles, each with every permission it grants (`permissions`, through parent roles too), its own binding followed by those it inherits (`bindings`) and the built-in roles it also gives through inheritance (`builtInRoles`, sorted, usually empty), and everyone holding them by hand or through a parent role, with their name, first and last name (`givenName`, `familyName`), whether that name is verified (`nameVerified`: false when self-declared), directory email, Telegram ID and username, which of those roles they were given directly, and since when they hold each one (`since`, `YYYY-MM-DD`: the earliest of their current assignments conferring it). Unlike the access snapshot it includes roles that grant no permission. People without a login account are the backend's own: they never appear here. `merged` lists, oldest first, the merges whose `account-merged` event the backend hasn't accepted yet, as `{ from, into }` exactly as the events say: `users` already shows their result, so the backend applies them first (see [Merging two users](#merging-two-users)).
 
-`POST /api/internal/people-roles` (backend client, `idp:people:roles`) applies one People command `{ id, actor, sub, reason, changes }` on behalf of the dashboard user the backend authenticated. `sub` is always a login account. Each change names a desired state: `{ kind: "admin" | "capo", active }` or `{ kind: "team", team, role: "member" | "lead" | null }`. This IdP plans the concrete assignments against its own role graph and applies all of them or none: a concept with no bound role stays People's own and is skipped; it refuses with 409 when the mapping is ambiguous (not exactly one bound role to give), or when the requested state would still be held through another role (ending `admin` for a Capo Admin, say), rather than reporting a change that did not happen.
+`POST /api/internal/people-roles` (backend client, `idp:people:roles`) applies one People command `{ id, actor, sub, reason, changes }` on behalf of the dashboard user the backend authenticated. `sub` is always a login account. Each change names a desired state: `{ kind: "admin" | "capo" | "association", active }` or `{ kind: "team", team, role: "member" | "lead" | null }`. This IdP plans the concrete assignments against its own role graph and applies all of them or none: a concept with no bound role stays People's own and is skipped; it refuses with 409 when the mapping is ambiguous (not exactly one bound role to give), or when the requested state would still be held through another role (ending `admin` for a Capo Admin, say), rather than reporting a change that did not happen.
 
 The backend only names the actor; this IdP resolves the actor's own access and refuses every assignment, before any write, unless:
 
@@ -409,6 +409,7 @@ The backend only names the actor; this IdP resolves the actor's own access and r
   | `capo`              | `admin:access` + `people:appoint` (and, through `admin`, `people:write`) |
   | `team:<key>:member` | `admin:access` + `people:write`, or the Lead of that team                |
   | `team:<key>:lead`   | `admin:access` + `people:appoint`                                        |
+  | `association`       | `admin:access` + `associations:review`                                   |
 
 - unless Master Admin, the actor holds every permission the role grants, and the role does not inherit a built-in role.
 
@@ -436,6 +437,20 @@ Deploy this before the backend and dashboard that use it, then (PoliNetworkOrg/a
 
 4. Grant the internal scope `idp:people:roles` to the backend client on its application page. Reads work without it.
 5. Send one role command from the backend for a test account, and check that the audit log shows `via: people`.
+
+#### Association representatives
+
+Representatives of student associations open the association portal in the admin dashboard. Most have no PoliNetwork APS account and sign in with Google. Their access is a role here, like any other permission; which association each one represents is the backend's record, and the backend checks both (PoliNetworkOrg/admin#207).
+
+- `associations:manage` opens the portal. `associations:review` approves registrations, access requests and collaborators, and implies `associations:manage`, so an approver always holds what the representative role grants.
+- When an approver approves a representative, the backend sends a People command `{ kind: "association", active: true }` with the approver as actor; when the person no longer represents any association, `active: false`. Every representative is approved, collaborators included.
+
+To deploy (PoliNetworkOrg/auth#115):
+
+1. Migrate (`0029_association_binding`). It allows the `association` binding and adds both permissions, held only by Master Admin until granted. Don't remove the implication of `associations:manage` from `associations:review`: approvals would then be refused with "This role grants permissions you do not hold".
+2. Create a role "Referente associazione" with `associations:manage` only (no `admin:access`), and bind it to `association`. Bind exactly one role.
+3. Create the approvers' role with `admin:access` + `associations:review` and give it by hand to the Direttivo members who approve.
+4. Check that Google sign-in is configured (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`): without it, representatives without a PoliNetwork APS account can't sign in.
 
 ## MCP server
 

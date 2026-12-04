@@ -454,9 +454,13 @@ export async function setRolePeopleBinding(
     const current = requireRole(catalog, roleId);
     if (binding !== null) {
       if (!PEOPLE_BINDING_PATTERN.test(binding))
-        throw new RbacError(400, "Choose admin, capo, or a team key with member or lead.", {
-          peopleBinding: "Use admin, capo, team:<key>:member or team:<key>:lead.",
-        });
+        throw new RbacError(
+          400,
+          "Choose admin, capo, association, or a team key with member or lead.",
+          {
+            peopleBinding: "Use admin, capo, association, team:<key>:member or team:<key>:lead.",
+          },
+        );
       const problem = peopleBindingProblem(catalog, current);
       if (problem) throw new RbacError(400, problem);
       const builtIn = peopleBindingBuiltInProblem(catalog, current);

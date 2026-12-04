@@ -15,7 +15,9 @@ import {
  * What holding a role means in the People register of the admin dashboard:
  * - `admin`: an admin of the Telegram course groups;
  * - `capo`: a Capo Admin, who coordinates admins;
- * - `team:<id>:member` / `team:<id>:lead`: a member or the Lead of a volunteer team.
+ * - `team:<id>:member` / `team:<id>:lead`: a member or the Lead of a volunteer team;
+ * - `association`: a representative of a student association, approved by whoever holds
+ *   `associations:review`. Which association is the backend's record, never a role.
  *
  * Only a bound role can be handed out or taken back by the backend on someone's behalf.
  * Binding one delegates its membership to People, so it needs `idp:people:bind`.
@@ -23,14 +25,16 @@ import {
 export type PeopleBinding =
   | { kind: "admin" }
   | { kind: "capo" }
-  | { kind: "team"; team: string; role: "member" | "lead" };
+  | { kind: "team"; team: string; role: "member" | "lead" }
+  | { kind: "association" };
 
 /** Mirrors the `role_people_binding_check` constraint. */
-export const PEOPLE_BINDING_PATTERN = /^(admin|capo|team:[a-z0-9-]{1,32}:(member|lead))$/;
+export const PEOPLE_BINDING_PATTERN =
+  /^(admin|capo|association|team:[a-z0-9-]{1,32}:(member|lead))$/;
 
 export function parsePeopleBinding(value: string | null | undefined): PeopleBinding | null {
   if (!value || !PEOPLE_BINDING_PATTERN.test(value)) return null;
-  if (value === "admin" || value === "capo") return { kind: value };
+  if (value === "admin" || value === "capo" || value === "association") return { kind: value };
   const [, team, role] = value.split(":");
   return { kind: "team", team: team!, role: role as "member" | "lead" };
 }
@@ -38,6 +42,7 @@ export function parsePeopleBinding(value: string | null | undefined): PeopleBind
 export function describePeopleBinding(binding: PeopleBinding) {
   if (binding.kind === "admin") return "Admin of the Telegram groups";
   if (binding.kind === "capo") return "Capo Admin";
+  if (binding.kind === "association") return "Representative of an association";
   return `${binding.role === "lead" ? "Lead" : "Member"} of team ${binding.team}`;
 }
 
@@ -71,6 +76,12 @@ export function peopleBindingBuiltInProblem(
 export const PEOPLE_WRITE_PERMISSION = "people:write";
 export const PEOPLE_APPOINT_PERMISSION = "people:appoint";
 export const ADMIN_ACCESS_PERMISSION = "admin:access";
+/**
+ * Approves association representatives. It implies `associations:manage` (migration
+ * `0029_association_binding`), so an approver always holds what the representative role grants
+ * and bounded delegation needs no exception.
+ */
+export const ASSOCIATIONS_REVIEW_PERMISSION = "associations:review";
 
 export type PeopleRoleChange = {
   catalog: RbacCatalog;
@@ -99,6 +110,7 @@ const NEEDS_WRITE_OR_LEAD =
 const NEEDS_APPOINT = "Appointing or ending a Lead needs people:appoint and admin:access.";
 const NEEDS_APPOINT_CAPO =
   "Appointing or ending a Capo Admin needs people:appoint and admin:access.";
+const NEEDS_REVIEW = "Changing this role needs associations:review and admin:access.";
 
 /**
  * Who may give or take back a role, one rule per binding kind. A rule answers why not, or
@@ -113,6 +125,7 @@ export const PEOPLE_RULES: {
 } = {
   admin: ({ general }) => (general(PEOPLE_WRITE_PERMISSION) ? null : NEEDS_WRITE),
   capo: ({ general }) => (general(PEOPLE_APPOINT_PERMISSION) ? null : NEEDS_APPOINT_CAPO),
+  association: ({ general }) => (general(ASSOCIATIONS_REVIEW_PERMISSION) ? null : NEEDS_REVIEW),
   team: ({ binding, general, held }) => {
     if (binding.role === "lead") return general(PEOPLE_APPOINT_PERMISSION) ? null : NEEDS_APPOINT;
     // A team's Lead may also add and remove that team's members.

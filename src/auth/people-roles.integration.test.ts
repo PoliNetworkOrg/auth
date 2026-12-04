@@ -37,7 +37,8 @@ const root = "people-root";
 const hr = "people-hr";
 const target = "people-target";
 const binder = "people-binder";
-const users = [root, hr, target, binder];
+const approver = "people-approver";
+const users = [root, hr, target, binder, approver];
 const team = `t${randomUUID().slice(0, 8)}`;
 
 describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
@@ -96,6 +97,11 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       await setRolePeopleBinding(root, roles[`${team}-lead`]!, `team:${team}:lead`);
       await assignRole(root, roles[`${team}-hr`]!, hr);
       await assignRole(root, roles[`${team}-binder`]!, binder);
+      // associations:* come from migration 0029, with associations:review implying :manage.
+      await role(`${team}-referente`, ["associations:manage"]);
+      await role(`${team}-approver`, ["admin:access", "associations:review"]);
+      await setRolePeopleBinding(root, roles[`${team}-referente`]!, "association");
+      await assignRole(root, roles[`${team}-approver`]!, approver);
     });
 
     afterAll(async () => {
@@ -235,6 +241,26 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
           rows.map((row) => row.seq),
         ]);
       }
+    });
+
+    it("gives and takes back the association role as an approver, and refuses People writers", async () => {
+      const association = (actor: string, active: boolean) => ({
+        ...command([{ kind: "association", active }]),
+        actor,
+      });
+      await expect(changePeopleRoles(association(hr, true))).rejects.toMatchObject({
+        status: 403,
+        message: expect.stringMatching(/associations:review and admin:access/),
+      });
+      expect(await assigned()).not.toContain(`${team}-referente`);
+      // The approver doesn't hold associations:manage directly: the seeded implication covers it.
+      expect(await changePeopleRoles(association(approver, true))).toMatchObject({
+        assigned: expect.arrayContaining([`${team}-referente`]),
+      });
+      expect(await changePeopleRoles(association(approver, false))).toMatchObject({
+        assigned: expect.not.arrayContaining([`${team}-referente`]),
+      });
+      expect(await assigned()).not.toContain(`${team}-referente`);
     });
 
     it("lets idp:people:bind holders bind roles, only within the permissions they hold", async () => {

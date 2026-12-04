@@ -129,6 +129,8 @@ describe("parsePeopleBinding", () => {
       "team:it:owner",
       "admins",
       "capo:x",
+      "association:x",
+      "associations",
     ])
       expect(parsePeopleBinding(value)).toBeNull();
   });
@@ -180,7 +182,7 @@ describe("peopleRoleChangeProblem", () => {
   });
 
   it("has one delegation rule per binding kind", () => {
-    expect(Object.keys(PEOPLE_RULES).sort()).toEqual(["admin", "capo", "team"]);
+    expect(Object.keys(PEOPLE_RULES).sort()).toEqual(["admin", "association", "capo", "team"]);
   });
 
   it("lets whoever made an assignment apply it when the invitee accepts", () => {
@@ -375,4 +377,98 @@ it("leaves bound roles that inherit a built-in role to Master Admin", () => {
     /Only a Master Admin can let People manage socio-member, because it also gives socio/,
   );
   expect(peopleBindingBuiltInProblem(extended, role("plain", [], "admin"))).toBeNull();
+});
+
+describe("association representatives", () => {
+  const review = { ...permission("associations:review"), implies: ["associations:manage"] };
+  const associations: RbacCatalog = {
+    permissions: [...catalog.permissions, permission("associations:manage"), review],
+    roles: [
+      ...catalog.roles,
+      role("referente", ["associations:manage"], "association"),
+      role("approver", ["admin:access", "associations:review"]),
+      // Holds the permission without admin:access.
+      role("reviewer-outside", ["associations:review"]),
+    ],
+  };
+  const of = (key: string) => associations.roles.find((entry) => entry.key === key)!;
+  const giving = (actorRoles: string[], overrides: Partial<PeopleRoleChange> = {}) =>
+    peopleRoleChangeProblem({
+      catalog: associations,
+      actorId: "actor",
+      actor: resolveAccess(associations, actorRoles),
+      targetId: "target",
+      role: of("referente"),
+      action: "assign",
+      ...overrides,
+    });
+
+  it("reads and describes the association binding", () => {
+    expect(parsePeopleBinding("association")).toEqual({ kind: "association" });
+    expect(describePeopleBinding({ kind: "association" })).toBe("Representative of an association");
+  });
+
+  it("lets associations:review with admin:access give and take back the role", () => {
+    expect(giving(["approver"])).toBeNull();
+    expect(giving(["approver"], { action: "unassign" })).toBeNull();
+  });
+
+  it("refuses everyone else, People writers included", () => {
+    const refusal = "Changing this role needs associations:review and admin:access.";
+    expect(giving(["direttivo"])).toBe(refusal);
+    expect(giving(["hr-member"])).toBe(refusal);
+    expect(giving(["reviewer-outside"])).toBe(refusal);
+    expect(giving(["referente"])).toBe(refusal);
+  });
+
+  it("refuses a self-grant, and lets a representative give it up", () => {
+    expect(giving(["approver"], { targetId: "actor" })).toBe("Nobody can give themselves a role.");
+    expect(giving(["referente"], { targetId: "actor", action: "unassign" })).toBeNull();
+  });
+
+  it("needs the implied permission when an administrator removes the implication", () => {
+    const unlinked: RbacCatalog = {
+      ...associations,
+      permissions: associations.permissions.map((entry) =>
+        entry.key === "associations:review" ? { ...entry, implies: [] } : entry,
+      ),
+    };
+    expect(
+      peopleRoleChangeProblem({
+        catalog: unlinked,
+        actorId: "actor",
+        actor: resolveAccess(unlinked, ["approver"]),
+        targetId: "target",
+        role: of("referente"),
+        action: "assign",
+      }),
+    ).toBe("This role grants permissions you do not hold (associations:manage).");
+  });
+
+  it("plans association commands like admin and capo", () => {
+    const command = (active: boolean) => ({
+      id: "00000000-0000-4000-8000-000000000010",
+      actor: "actor",
+      sub: "target",
+      reason: "Approved representative",
+      changes: [{ kind: "association" as const, active }],
+    });
+    expect(planPeopleCommand(associations, [], command(true)).changes).toEqual([
+      { role: "referente", action: "assign" },
+    ]);
+    expect(planPeopleCommand(associations, ["referente"], command(true)).changes).toEqual([]);
+    expect(planPeopleCommand(associations, ["referente"], command(false)).changes).toEqual([
+      { role: "referente", action: "unassign" },
+    ]);
+    // An unbound concept stays the backend's own: nothing to give.
+    expect(planPeopleCommand(catalog, [], command(true)).changes).toEqual([]);
+    expect(describePeopleBoundRoles(associations).find((r) => r.key === "referente")).toEqual({
+      key: "referente",
+      name: "referente",
+      binding: "association",
+      permissions: ["associations:manage"],
+      bindings: ["association"],
+      builtInRoles: [],
+    });
+  });
 });
