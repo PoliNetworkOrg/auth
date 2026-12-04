@@ -231,9 +231,10 @@ are seeded defaults you can edit.
 The permissions that other PoliNetwork services check during the IdP–Telegram migration
 (`admin:access`, `tg:*`, `wa:groups:manage`, `groups:labels:write`, `web:*` and
 `azure:members:create`, see [RFC §4.1](docs/idp-telegram-integration-rfc-v3.md)) are seeded
-as ordinary permissions, with `tg:immune` granting `tg:trusted`. No role is given them:
-Master Admin holds them through its wildcard, and administrators choose which roles grant
-them.
+as ordinary permissions, with `tg:immune` granting `tg:trusted`. No role is given them,
+except `admin:access`, which `direttivo` gets from `0029` to approve association
+representatives: Master Admin holds them through its wildcard, and administrators choose
+which roles grant them.
 
 Every administration endpoint and every page checks the specific permission it needs, and
 the navigation only offers what you hold. Because Master Admin is a wildcard over every
@@ -443,14 +444,15 @@ Deploy this before the backend and dashboard that use it, then (PoliNetworkOrg/a
 Representatives of student associations open the association portal in the admin dashboard. Most have no PoliNetwork APS account and sign in with Google. Their access is a role here, like any other permission; which association each one represents is the backend's record, and the backend checks both (PoliNetworkOrg/admin#207).
 
 - `associations:manage` opens the portal. `associations:review` approves registrations, access requests and collaborators, and implies `associations:manage`, so an approver always holds what the representative role grants.
+- The Direttivo approves: migration `0029` gives the built-in `direttivo` role `associations:review` and `admin:access` (the dashboard is where approvals happen, and the `association` rule needs both), so Presidente and Segretario approve too. Administrators can still give `associations:review` to another role.
 - When an approver approves a representative, the backend sends a People command `{ kind: "association", active: true }` with the approver as actor; when the person no longer represents any association, `active: false`. Every representative is approved, collaborators included.
+- The `association` rule also holds on the RBAC page and through the MCP server: assigning or revoking a role bound to `association`, or a role inheriting one, needs `admin:access` + `associations:review` besides `idp:roles:assign`, so holding `idp:roles:assign` and `associations:manage` doesn't skip the approval. Anyone may still give up their own role. Roles bound to the other kinds stay assignable there with `idp:roles:assign` and bounded delegation alone.
 
 To deploy (PoliNetworkOrg/auth#115):
 
-1. Migrate (`0029_association_binding`). It allows the `association` binding and adds both permissions, held only by Master Admin until granted. Don't remove the implication of `associations:manage` from `associations:review`: approvals would then be refused with "This role grants permissions you do not hold".
+1. Migrate (`0029_association_binding`). It allows the `association` binding, adds both permissions and gives `direttivo` `associations:review` and `admin:access`; otherwise only Master Admin holds them. If someone already created `associations:manage` or `associations:review` by hand and gave it to a role, or linked it by an implication, the migration stops without changing anything: remove those grants and implications (or the permission) and migrate again, so that nobody approves who wasn't meant to. Don't remove the implication of `associations:manage` from `associations:review`: approvals would then be refused with "This role grants permissions you do not hold".
 2. Create a role "Referente associazione" with `associations:manage` only (no `admin:access`), and bind it to `association`. Bind exactly one role.
-3. Create the approvers' role with `admin:access` + `associations:review` and give it by hand to the Direttivo members who approve.
-4. Check that Google sign-in is configured (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`): without it, representatives without a PoliNetwork APS account can't sign in.
+3. Check that Google sign-in is configured (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`): without it, representatives without a PoliNetwork APS account can't sign in.
 
 ## MCP server
 

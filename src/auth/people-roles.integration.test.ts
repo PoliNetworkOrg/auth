@@ -31,14 +31,18 @@ vi.mock("./membership", () => ({
 
 import { db } from "../db/index";
 import { changePeopleRoles, readPeopleDirectory } from "./people-roles";
-import { assignRole, saveRole, setRolePeopleBinding } from "./rbac-store";
+import { assignRole, saveRole, setRolePeopleBinding, unassignRole } from "./rbac-store";
 
 const root = "people-root";
 const hr = "people-hr";
 const target = "people-target";
 const binder = "people-binder";
 const approver = "people-approver";
-const users = [root, hr, target, binder, approver];
+const board = "people-board";
+const representative = "people-representative";
+const assigner = "people-assigner";
+const handTarget = "people-hand-target";
+const users = [root, hr, target, binder, approver, board, representative, assigner, handTarget];
 const team = `t${randomUUID().slice(0, 8)}`;
 
 describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
@@ -53,11 +57,11 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       reason: "Integration test",
       changes,
     });
-    const assigned = async () =>
+    const assigned = async (userId = target) =>
       (
         await pool.query<{ key: string }>(
           `SELECT r.key FROM user_role ur JOIN role r ON r.id = ur.role_id WHERE ur.user_id = $1 ORDER BY r.key`,
-          [target],
+          [userId],
         )
       ).rows.map((row) => row.key);
 
@@ -102,6 +106,15 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       await role(`${team}-approver`, ["admin:access", "associations:review"]);
       await setRolePeopleBinding(root, roles[`${team}-referente`]!, "association");
       await assignRole(root, roles[`${team}-approver`]!, approver);
+      await assignRole(root, roles[`${team}-referente`]!, representative);
+      // Presidente inherits Direttivo, so its holder holds what migration 0029 gives the board.
+      const [presidente] = (
+        await pool.query<{ id: string }>(`SELECT id FROM role WHERE key = 'presidente'`)
+      ).rows;
+      await assignRole(root, presidente!.id, board);
+      // Hands out roles on the RBAC page and opens the portal, but approves nobody.
+      await role(`${team}-assigner`, ["idp:roles:assign", "admin:access", "associations:manage"]);
+      await assignRole(root, roles[`${team}-assigner`]!, assigner);
     });
 
     afterAll(async () => {
@@ -261,6 +274,58 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
         assigned: expect.not.arrayContaining([`${team}-referente`]),
       });
       expect(await assigned()).not.toContain(`${team}-referente`);
+    });
+
+    it("seeds the Direttivo with what approving representatives needs", async () => {
+      const { rows } = await pool.query<{ key: string }>(
+        `SELECT p.key FROM role_permission rp
+         JOIN role r ON r.id = rp.role_id JOIN permission p ON p.id = rp.permission_id
+         WHERE r.key = 'direttivo' ORDER BY p.key`,
+      );
+      expect(rows.map((row) => row.key)).toEqual(
+        expect.arrayContaining(["admin:access", "associations:review"]),
+      );
+    });
+
+    it("lets the Direttivo give and take back the association role, and not a representative", async () => {
+      const association = (actor: string, active: boolean) => ({
+        ...command([{ kind: "association", active }]),
+        actor,
+      });
+      await expect(changePeopleRoles(association(representative, true))).rejects.toMatchObject({
+        status: 403,
+        message: expect.stringMatching(/associations:review and admin:access/),
+      });
+      expect(await assigned()).not.toContain(`${team}-referente`);
+      expect(await changePeopleRoles(association(board, true))).toMatchObject({
+        assigned: expect.arrayContaining([`${team}-referente`]),
+      });
+      await expect(changePeopleRoles(association(representative, false))).rejects.toMatchObject({
+        status: 403,
+      });
+      expect(await changePeopleRoles(association(board, false))).toMatchObject({
+        assigned: expect.not.arrayContaining([`${team}-referente`]),
+      });
+    });
+
+    it("holds the association rule on the RBAC page too", async () => {
+      const referente = roles[`${team}-referente`]!;
+      // idp:roles:assign and associations:manage pass bounded delegation, but approve nobody.
+      await expect(assignRole(assigner, referente, handTarget)).rejects.toMatchObject({
+        status: 403,
+        message: expect.stringMatching(/associations:review and admin:access/),
+      });
+      expect(await assigned(handTarget)).not.toContain(`${team}-referente`);
+      await assignRole(root, referente, handTarget);
+      await expect(unassignRole(assigner, referente, handTarget)).rejects.toMatchObject({
+        status: 403,
+      });
+      expect(await assigned(handTarget)).toContain(`${team}-referente`);
+      await unassignRole(root, referente, handTarget);
+      expect(await assigned(handTarget)).not.toContain(`${team}-referente`);
+      // Other bound roles stay assignable by hand with idp:roles:assign.
+      await assignRole(assigner, roles[`${team}-member`]!, handTarget);
+      await unassignRole(assigner, roles[`${team}-member`]!, handTarget);
     });
 
     it("lets idp:people:bind holders bind roles, only within the permissions they hold", async () => {

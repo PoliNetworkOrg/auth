@@ -142,6 +142,45 @@ function ruleProblem(context: PeopleRuleContext): string | null {
 }
 
 /**
+ * Binding kinds whose rule also holds when a role is assigned by hand, on the RBAC page or
+ * through the MCP server. The other kinds stay assignable there with `idp:roles:assign` and
+ * bounded delegation, as before People existed. An association representative is approved,
+ * and holding `idp:roles:assign` and `associations:manage` must not skip that approval.
+ */
+export const HAND_ASSIGNMENT_RULED_KINDS: readonly PeopleBinding["kind"][] = ["association"];
+
+/**
+ * Why the rule of `role`'s binding kind, or of a bound role it inherits, refuses the change; null
+ * when they all allow it, or when the role carries no binding of `kinds`. See `PEOPLE_RULES`.
+ */
+export function peopleRuleProblem(
+  change: PeopleRoleChange,
+  kinds: readonly PeopleBinding["kind"][] = Object.keys(PEOPLE_RULES) as PeopleBinding["kind"][],
+): string | null {
+  const { catalog, actor, role } = change;
+  const holds = (key: string) => actor.permissions.includes(key);
+  const general = (key: string) => holds(ADMIN_ACCESS_PERMISSION) && holds(key);
+  const bindingsOf = (keys: string[]) =>
+    keys.flatMap((key) => {
+      const binding = parsePeopleBinding(
+        catalog.roles.find((entry) => entry.key === key)?.peopleBinding,
+      );
+      return binding ? [binding] : [];
+    });
+  const held = bindingsOf(actor.roles);
+  // A role grants organizational authority through every inherited binding as well as
+  // through permissions. A member wrapper around a Lead must require appointment rights.
+  // The role's own rule first, so a refusal names what the role itself needs.
+  const inherited = expandRoleKeys(catalog, [role.key]).filter((key) => key !== role.key);
+  for (const binding of bindingsOf([role.key, ...inherited])) {
+    if (!kinds.includes(binding.kind)) continue;
+    const refused = ruleProblem({ ...change, binding, general, held });
+    if (refused) return refused;
+  }
+  return null;
+}
+
+/**
  * Whether the backend may change who holds `role` on the actor's behalf; a reason when not.
  *
  * - Only bound roles, and only while they carry no `idp:*` permission.
@@ -164,27 +203,13 @@ export function peopleRoleChangeProblem(change: PeopleRoleChange): string | null
   if (builtIn.length && !actor.roles.includes(MASTER_ADMIN_ROLE_KEY))
     return `Only a Master Admin can give or take back ${role.name}, because it also gives ${roleNames(catalog, builtIn)}.`;
 
-  const holds = (key: string) => actor.permissions.includes(key);
-  const general = (key: string) => holds(ADMIN_ACCESS_PERMISSION) && holds(key);
-  const bindingsOf = (keys: string[]) =>
-    keys.flatMap((key) => {
-      const binding = parsePeopleBinding(
-        catalog.roles.find((entry) => entry.key === key)?.peopleBinding,
-      );
-      return binding ? [binding] : [];
-    });
-  const held = bindingsOf(actor.roles);
-  // A role grants organizational authority through every inherited binding as well as
-  // through permissions. A member wrapper around a Lead must require appointment rights.
-  // The role's own rule first, so a refusal names what the role itself needs.
-  const inherited = expandRoleKeys(catalog, [role.key]).filter((key) => key !== role.key);
-  for (const binding of bindingsOf([role.key, ...inherited])) {
-    const refused = ruleProblem({ ...change, binding, general, held });
-    if (refused) return refused;
-  }
+  const refused = peopleRuleProblem(change);
+  if (refused) return refused;
 
   if (actor.roles.includes(MASTER_ADMIN_ROLE_KEY)) return null;
-  const missing = effectiveRolePermissions(catalog, role.key).filter((key) => !holds(key));
+  const missing = effectiveRolePermissions(catalog, role.key).filter(
+    (key) => !actor.permissions.includes(key),
+  );
   return missing.length
     ? `This role grants permissions you do not hold (${missing.join(", ")}).`
     : null;

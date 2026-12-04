@@ -111,9 +111,9 @@ export function PeopleBindingCard({
               </Field>
               {kind === "association" && (
                 <p className="text-sm leading-6 text-muted-foreground">
-                  Given and taken back by the backend when someone holding associations:review
-                  approves or ends a representation. Bind only the role that grants
-                  associations:manage.
+                  Given and taken back by the backend when the Direttivo, or anyone holding
+                  associations:review and admin:access, approves or ends a representation. Only they
+                  can assign it by hand too. Bind only the role that grants associations:manage.
                 </p>
               )}
               {(kind === "member" || kind === "lead") && (

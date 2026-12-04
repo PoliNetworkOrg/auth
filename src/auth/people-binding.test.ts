@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   type PeopleRoleChange,
+  HAND_ASSIGNMENT_RULED_KINDS,
   PEOPLE_RULES,
   describePeopleBinding,
   parsePeopleBinding,
   peopleBindingBuiltInProblem,
   peopleBindingProblem,
   peopleRoleChangeProblem,
+  peopleRuleProblem,
 } from "./people-binding";
 import {
   type PermissionSummary,
@@ -384,8 +386,16 @@ describe("association representatives", () => {
   const associations: RbacCatalog = {
     permissions: [...catalog.permissions, permission("associations:manage"), review],
     roles: [
-      ...catalog.roles,
+      // Migration 0029 gives the board admin:access and associations:review.
+      ...catalog.roles.map((entry) =>
+        entry.key === "direttivo"
+          ? { ...entry, permissions: [...entry.permissions, "associations:review"] }
+          : entry,
+      ),
       role("referente", ["associations:manage"], "association"),
+      role("board-only", ["people:self"], null, ["direttivo"]),
+      // Wraps the representative role without a binding of its own.
+      role("referente-plus", ["people:self"], null, ["referente"]),
       role("approver", ["admin:access", "associations:review"]),
       // Holds the permission without admin:access.
       role("reviewer-outside", ["associations:review"]),
@@ -413,12 +423,45 @@ describe("association representatives", () => {
     expect(giving(["approver"], { action: "unassign" })).toBeNull();
   });
 
+  it("lets the Direttivo give and take back the role", () => {
+    expect(giving(["direttivo"])).toBeNull();
+    expect(giving(["direttivo"], { action: "unassign" })).toBeNull();
+    // Presidente and Segretario inherit Direttivo.
+    expect(giving(["board-only"])).toBeNull();
+  });
+
   it("refuses everyone else, People writers included", () => {
     const refusal = "Changing this role needs associations:review and admin:access.";
-    expect(giving(["direttivo"])).toBe(refusal);
     expect(giving(["hr-member"])).toBe(refusal);
+    expect(giving(["referente"], { action: "unassign" })).toBe(refusal);
     expect(giving(["reviewer-outside"])).toBe(refusal);
     expect(giving(["referente"])).toBe(refusal);
+  });
+
+  it("holds the association rule for assignments by hand, and only that one", () => {
+    expect(HAND_ASSIGNMENT_RULED_KINDS).toEqual(["association"]);
+    const byHand = (actorRoles: string[], roleKey: string) =>
+      peopleRuleProblem(
+        {
+          catalog: associations,
+          actorId: "actor",
+          actor: resolveAccess(associations, actorRoles),
+          targetId: "target",
+          role: of(roleKey),
+          action: "assign",
+        },
+        HAND_ASSIGNMENT_RULED_KINDS,
+      );
+    const refusal = "Changing this role needs associations:review and admin:access.";
+    expect(byHand(["referente", "hr-member"], "referente")).toBe(refusal);
+    // An unbound role inheriting the representative role gives it too.
+    expect(byHand(["referente", "hr-member"], "referente-plus")).toBe(refusal);
+    expect(byHand(["direttivo"], "referente-plus")).toBeNull();
+    expect(byHand(["approver"], "referente")).toBeNull();
+    // Team, admin and capo roles keep idp:roles:assign and bounded delegation by hand.
+    expect(byHand(["referente"], "design-lead")).toBeNull();
+    expect(byHand(["referente"], "capo-admin")).toBeNull();
+    expect(byHand(["referente"], "unbound")).toBeNull();
   });
 
   it("refuses a self-grant, and lets a representative give it up", () => {

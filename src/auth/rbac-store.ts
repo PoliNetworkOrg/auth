@@ -3,9 +3,11 @@ import type { FieldErrors } from "@/lib/action-error";
 import { contactEmails } from "./contact-email";
 import { inheritedBuiltInRoleChanges, mayDelegateMutation } from "./rbac-delegation";
 import {
+  HAND_ASSIGNMENT_RULED_KINDS,
   PEOPLE_BINDING_PATTERN,
   peopleBindingBuiltInProblem,
   peopleBindingProblem,
+  peopleRuleProblem,
 } from "./people-binding";
 import { logAuthorizationDenial } from "./denial-log";
 import { resolveSubject } from "./merged-subjects";
@@ -532,13 +534,17 @@ export function handAssignableRole() {
   return or(eq(role.managed, false), inArray(role.key, MASTER_ASSIGNED_ROLE_KEYS));
 }
 
-/** Refuses a hand-made change to a role that takes none, or that only a Master Admin makes. */
+/**
+ * Refuses a hand-made change to a role that takes none, that only a Master Admin makes, or whose
+ * People binding needs more than `idp:roles:assign` (`HAND_ASSIGNMENT_RULED_KINDS`).
+ */
 function requireHandAssignment(
   actorId: string,
   catalog: RbacCatalog,
   target: RoleSummary,
   access: ResolvedAccess,
   verb: "assigned" | "revoked",
+  userId: string,
 ) {
   if (!takesHandAssignments(target))
     throw new RbacError(400, `Managed roles cannot be ${verb} by hand.`);
@@ -557,6 +563,23 @@ function requireHandAssignment(
       `Only a Master Admin can ${action} ${target.name}, because it also gives ${roleNames(catalog, builtIn)}.`,
     );
   }
+  // Giving up your own role only removes access, as in People.
+  if (verb === "revoked" && userId === actorId) return;
+  const refused = peopleRuleProblem(
+    {
+      catalog,
+      actorId,
+      actor: access,
+      targetId: userId,
+      role: target,
+      action: verb === "assigned" ? "assign" : "unassign",
+    },
+    HAND_ASSIGNMENT_RULED_KINDS,
+  );
+  if (refused) {
+    logAuthorizationDenial(actorId, "rbac-store", ["people-rule"]);
+    throw new RbacError(403, refused);
+  }
 }
 
 export async function assignRole(actorId: string, roleId: string, requestedId: string) {
@@ -565,7 +588,7 @@ export async function assignRole(actorId: string, roleId: string, requestedId: s
     // the lock merges take, so a merge can't land between this and the write.
     const userId = (await resolveSubject(requestedId, transaction)) ?? requestedId;
     const target = requireRole(catalog, roleId);
-    requireHandAssignment(actorId, catalog, target, access, "assigned");
+    requireHandAssignment(actorId, catalog, target, access, "assigned", userId);
     const [found] = await transaction.select({ id: user.id }).from(user).where(eq(user.id, userId));
     if (!found) throw new RbacError(404, "That person was not found.");
     await transaction
@@ -583,7 +606,7 @@ export async function unassignRole(actorId: string, roleId: string, requestedId:
     async (transaction, catalog, access) => {
       const userId = (await resolveSubject(requestedId, transaction)) ?? requestedId;
       const target = requireRole(catalog, roleId);
-      requireHandAssignment(actorId, catalog, target, access, "revoked");
+      requireHandAssignment(actorId, catalog, target, access, "revoked", userId);
       await transaction
         .delete(userRole)
         .where(and(eq(userRole.roleId, roleId), eq(userRole.userId, userId)));
