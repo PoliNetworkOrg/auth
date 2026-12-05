@@ -3,11 +3,10 @@ import type { FieldErrors } from "@/lib/action-error";
 import { contactEmails } from "./contact-email";
 import { inheritedBuiltInRoleChanges, mayDelegateMutation } from "./rbac-delegation";
 import {
-  HAND_ASSIGNMENT_RULED_KINDS,
   PEOPLE_BINDING_PATTERN,
+  handAssignmentProblem,
   peopleBindingBuiltInProblem,
   peopleBindingProblem,
-  peopleRuleProblem,
 } from "./people-binding";
 import { logAuthorizationDenial } from "./denial-log";
 import { resolveSubject } from "./merged-subjects";
@@ -563,19 +562,14 @@ function requireHandAssignment(
       `Only a Master Admin can ${action} ${target.name}, because it also gives ${roleNames(catalog, builtIn)}.`,
     );
   }
-  // Giving up your own role only removes access, as in People.
-  if (verb === "revoked" && userId === actorId) return;
-  const refused = peopleRuleProblem(
-    {
-      catalog,
-      actorId,
-      actor: access,
-      targetId: userId,
-      role: target,
-      action: verb === "assigned" ? "assign" : "unassign",
-    },
-    HAND_ASSIGNMENT_RULED_KINDS,
-  );
+  const refused = handAssignmentProblem({
+    catalog,
+    actorId,
+    actor: access,
+    targetId: userId,
+    role: target,
+    action: verb === "assigned" ? "assign" : "unassign",
+  });
   if (refused) {
     logAuthorizationDenial(actorId, "rbac-store", ["people-rule"]);
     throw new RbacError(403, refused);

@@ -42,7 +42,19 @@ const board = "people-board";
 const representative = "people-representative";
 const assigner = "people-assigner";
 const handTarget = "people-hand-target";
-const users = [root, hr, target, binder, approver, board, representative, assigner, handTarget];
+const handApprover = "people-hand-approver";
+const users = [
+  root,
+  hr,
+  target,
+  binder,
+  approver,
+  board,
+  representative,
+  assigner,
+  handTarget,
+  handApprover,
+];
 const team = `t${randomUUID().slice(0, 8)}`;
 
 describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
@@ -115,6 +127,12 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       // Hands out roles on the RBAC page and opens the portal, but approves nobody.
       await role(`${team}-assigner`, ["idp:roles:assign", "admin:access", "associations:manage"]);
       await assignRole(root, roles[`${team}-assigner`]!, assigner);
+      await role(`${team}-hand-approver`, [
+        "idp:roles:assign",
+        "admin:access",
+        "associations:review",
+      ]);
+      await assignRole(root, roles[`${team}-hand-approver`]!, handApprover);
     });
 
     afterAll(async () => {
@@ -323,6 +341,18 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       expect(await assigned(handTarget)).toContain(`${team}-referente`);
       await unassignRole(root, referente, handTarget);
       expect(await assigned(handTarget)).not.toContain(`${team}-referente`);
+      // An approver assigns it by hand to someone else, never to themselves.
+      await assignRole(handApprover, referente, handTarget);
+      await unassignRole(handApprover, referente, handTarget);
+      await expect(assignRole(handApprover, referente, handApprover)).rejects.toMatchObject({
+        status: 403,
+        message: "Nobody can give themselves a role.",
+      });
+      expect(await assigned(handApprover)).not.toContain(`${team}-referente`);
+      // Giving it up stays allowed.
+      await assignRole(root, referente, handApprover);
+      await unassignRole(handApprover, referente, handApprover);
+      expect(await assigned(handApprover)).not.toContain(`${team}-referente`);
       // Other bound roles stay assignable by hand with idp:roles:assign.
       await assignRole(assigner, roles[`${team}-member`]!, handTarget);
       await unassignRole(assigner, roles[`${team}-member`]!, handTarget);

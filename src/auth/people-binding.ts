@@ -111,6 +111,7 @@ const NEEDS_APPOINT = "Appointing or ending a Lead needs people:appoint and admi
 const NEEDS_APPOINT_CAPO =
   "Appointing or ending a Capo Admin needs people:appoint and admin:access.";
 const NEEDS_REVIEW = "Changing this role needs associations:review and admin:access.";
+const SELF_GRANT = "Nobody can give themselves a role.";
 
 /**
  * Who may give or take back a role, one rule per binding kind. A rule answers why not, or
@@ -181,6 +182,27 @@ export function peopleRuleProblem(
 }
 
 /**
+ * Why a hand-made assignment (RBAC page, MCP server) of a role bound to one of
+ * `HAND_ASSIGNMENT_RULED_KINDS`, directly or through a parent, is refused; null otherwise. As in
+ * People, nobody gives themselves such a role, giving one up is always allowed, and otherwise the
+ * kind's rule holds. Roles bound to no such kind keep `idp:roles:assign` and bounded delegation.
+ */
+export function handAssignmentProblem(change: PeopleRoleChange): string | null {
+  const { catalog, actorId, targetId, role, action } = change;
+  if (actorId === targetId) {
+    if (action === "unassign") return null;
+    const ruled = expandRoleKeys(catalog, [role.key]).some((key) => {
+      const binding = parsePeopleBinding(
+        catalog.roles.find((entry) => entry.key === key)?.peopleBinding,
+      );
+      return binding !== null && HAND_ASSIGNMENT_RULED_KINDS.includes(binding.kind);
+    });
+    return ruled ? SELF_GRANT : null;
+  }
+  return peopleRuleProblem(change, HAND_ASSIGNMENT_RULED_KINDS);
+}
+
+/**
  * Whether the backend may change who holds `role` on the actor's behalf; a reason when not.
  *
  * - Only bound roles, and only while they carry no `idp:*` permission.
@@ -197,8 +219,7 @@ export function peopleRoleChangeProblem(change: PeopleRoleChange): string | null
   if (!parsePeopleBinding(role.peopleBinding)) return "This role is not managed from People.";
   const problem = peopleBindingProblem(catalog, role);
   if (problem) return problem;
-  if (actorId === targetId)
-    return action === "unassign" ? null : "Nobody can give themselves a role.";
+  if (actorId === targetId) return action === "unassign" ? null : SELF_GRANT;
   const builtIn = inheritedBuiltInRoles(catalog, role.key);
   if (builtIn.length && !actor.roles.includes(MASTER_ADMIN_ROLE_KEY))
     return `Only a Master Admin can give or take back ${role.name}, because it also gives ${roleNames(catalog, builtIn)}.`;

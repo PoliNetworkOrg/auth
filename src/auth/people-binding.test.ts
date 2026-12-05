@@ -4,6 +4,7 @@ import {
   HAND_ASSIGNMENT_RULED_KINDS,
   PEOPLE_RULES,
   describePeopleBinding,
+  handAssignmentProblem,
   parsePeopleBinding,
   peopleBindingBuiltInProblem,
   peopleBindingProblem,
@@ -462,6 +463,36 @@ describe("association representatives", () => {
     expect(byHand(["referente"], "design-lead")).toBeNull();
     expect(byHand(["referente"], "capo-admin")).toBeNull();
     expect(byHand(["referente"], "unbound")).toBeNull();
+  });
+
+  it("refuses giving yourself the association role by hand, and only that kind", () => {
+    const byHand = (roleKey: string, action: "assign" | "unassign" = "assign") =>
+      handAssignmentProblem({
+        catalog: associations,
+        actorId: "actor",
+        actor: resolveAccess(associations, ["direttivo"]),
+        targetId: "actor",
+        role: of(roleKey),
+        action,
+      });
+    expect(byHand("referente")).toBe("Nobody can give themselves a role.");
+    // Also through an unbound role inheriting it.
+    expect(byHand("referente-plus")).toBe("Nobody can give themselves a role.");
+    expect(byHand("referente", "unassign")).toBeNull();
+    // Other kinds keep idp:roles:assign and bounded delegation by hand.
+    expect(byHand("design-member")).toBeNull();
+    expect(byHand("unbound")).toBeNull();
+    // Someone else: the association rule.
+    expect(
+      handAssignmentProblem({
+        catalog: associations,
+        actorId: "actor",
+        actor: resolveAccess(associations, ["direttivo"]),
+        targetId: "target",
+        role: of("referente"),
+        action: "assign",
+      }),
+    ).toBeNull();
   });
 
   it("refuses a self-grant, and lets a representative give it up", () => {
