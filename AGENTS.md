@@ -1,3 +1,5 @@
+Start with [CONTRIBUTING.md](CONTRIBUTING.md) to run Auth on its own or connect the local stack.
+
 <!-- intent-skills:start -->
 
 ## Skill Loading
