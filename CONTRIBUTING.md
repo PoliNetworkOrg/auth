@@ -176,7 +176,15 @@ vp run dev:db
 docker compose port db 5432
 ```
 
-Set `DB_PORT` in `.env.local` to the port printed above, then run `vp run dev:setup`. Keep the exports in the shell
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:dbd77ab7b09686bf3d44adbfcb7969717c416370c05efb7efe5b7c6c28082c65 -->
+
+Set `DB_PORT` in `.env.local` to only the numeric port after the endpoint's final colon, for example `DB_PORT=49160`.
+
+<!-- /coderabbit-ai-generated:v1 -->
+
+Then run `vp run dev:setup`. Keep the exports in the shell
 that runs Compose commands, including `docker compose down -v` when removing the disposable database. Use the same
 pattern for [Backend](https://github.com/PoliNetworkOrg/backend/blob/main/CONTRIBUTING.md#parallel-checkouts) and
 [Admin](https://github.com/PoliNetworkOrg/admin/blob/main/CONTRIBUTING.md#parallel-checkouts).
