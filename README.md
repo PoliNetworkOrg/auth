@@ -231,9 +231,10 @@ are seeded defaults you can edit.
 The permissions that other PoliNetwork services check during the IdP–Telegram migration
 (`admin:access`, `tg:*`, `wa:groups:manage`, `groups:labels:write`, `web:*` and
 `azure:members:create`, see [RFC §4.1](docs/idp-telegram-integration-rfc-v3.md)) are seeded
-as ordinary permissions, with `tg:immune` granting `tg:trusted`. No role is given them:
-Master Admin holds them through its wildcard, and administrators choose which roles grant
-them.
+as ordinary permissions, with `tg:immune` granting `tg:trusted`. No role is given them,
+except `admin:access`, which `direttivo` gets from `0029` to approve association
+representatives: Master Admin holds them through its wildcard, and administrators choose
+which roles grant them.
 
 Every administration endpoint and every page checks the specific permission it needs, and
 the navigation only offers what you hold. Because Master Admin is a wildcard over every
@@ -392,11 +393,11 @@ New services follow [docs/service-integration-guide.md](docs/service-integration
 
 ### People roles
 
-The admin dashboard's People register gives people predetermined roles: those bound, on the role's page (People register card), to what holding them means in People. A role's holders are admins of the Telegram groups (`admin`), Capo Admins (`capo`), or members or the Lead of a team (`team:<key>:member`, `team:<key>:lead`, where the key is the dashboard's team key: `it`, `hr`, `design` or `events`). Binding a role needs `idp:people:bind`, and, as when editing a role, only Master Admin can bind or unbind a role granting permissions they don't hold. Only Master Admin can bind a role that inherits a built-in role (`socio`, `direttivo`, …), though anyone with `idp:people:bind` may unbind it. Managed roles, and roles that carry any `idp:*` permission directly, through a parent or through an implication, can't be bound, and saving a role or permission that would give a bound role one is refused. Bind only one role to each meaning: `trusted-admin` inherits `admin`, so binding it as `admin` too makes giving `admin` ambiguous (409).
+The admin dashboard's People register gives people predetermined roles: those bound, on the role's page (People register card), to what holding them means in People. A role's holders are admins of the Telegram groups (`admin`), Capo Admins (`capo`), representatives of a student association (`association`, see [Association representatives](#association-representatives)), or members or the Lead of a team (`team:<key>:member`, `team:<key>:lead`, where the key is the dashboard's team key: `it`, `hr`, `design` or `events`). Binding a role needs `idp:people:bind`, and, as when editing a role, only Master Admin can bind or unbind a role granting permissions they don't hold. Only Master Admin can bind a role that inherits a built-in role (`socio`, `direttivo`, …), though anyone with `idp:people:bind` may unbind it. Managed roles, and roles that carry any `idp:*` permission directly, through a parent or through an implication, can't be bound, and saving a role or permission that would give a bound role one is refused. Bind only one role to each meaning: `trusted-admin` inherits `admin`, so binding it as `admin` too makes giving `admin` ambiguous (409).
 
 `GET /api/internal/people-roles` (backend client, `idp:access:read`) lists the bound roles, each with every permission it grants (`permissions`, through parent roles too), its own binding followed by those it inherits (`bindings`) and the built-in roles it also gives through inheritance (`builtInRoles`, sorted, usually empty), and everyone holding them by hand or through a parent role, with their name, first and last name (`givenName`, `familyName`), whether that name is verified (`nameVerified`: false when self-declared), directory email, Telegram ID and username, which of those roles they were given directly, and since when they hold each one (`since`, `YYYY-MM-DD`: the earliest of their current assignments conferring it). Unlike the access snapshot it includes roles that grant no permission. People without a login account are the backend's own: they never appear here. `merged` lists, oldest first, the merges whose `account-merged` event the backend hasn't accepted yet, as `{ from, into }` exactly as the events say: `users` already shows their result, so the backend applies them first (see [Merging two users](#merging-two-users)).
 
-`POST /api/internal/people-roles` (backend client, `idp:people:roles`) applies one People command `{ id, actor, sub, reason, changes }` on behalf of the dashboard user the backend authenticated. `sub` is always a login account. Each change names a desired state: `{ kind: "admin" | "capo", active }` or `{ kind: "team", team, role: "member" | "lead" | null }`. This IdP plans the concrete assignments against its own role graph and applies all of them or none: a concept with no bound role stays People's own and is skipped; it refuses with 409 when the mapping is ambiguous (not exactly one bound role to give), or when the requested state would still be held through another role (ending `admin` for a Capo Admin, say), rather than reporting a change that did not happen.
+`POST /api/internal/people-roles` (backend client, `idp:people:roles`) applies one People command `{ id, actor, sub, reason, changes }` on behalf of the dashboard user the backend authenticated. `sub` is always a login account. Each change names a desired state: `{ kind: "admin" | "capo" | "association", active }` or `{ kind: "team", team, role: "member" | "lead" | null }`. This IdP plans the concrete assignments against its own role graph and applies all of them or none: a concept with no bound role stays People's own and is skipped, except approving a representative (`association` with `active: true`), which is refused with 409 (see [Association representatives](#association-representatives)); it refuses with 409 when the mapping is ambiguous (not exactly one bound role to give), or when the requested state would still be held through another role (ending `admin` for a Capo Admin, say), rather than reporting a change that did not happen.
 
 The backend only names the actor; this IdP resolves the actor's own access and refuses every assignment, before any write, unless:
 
@@ -409,6 +410,7 @@ The backend only names the actor; this IdP resolves the actor's own access and r
   | `capo`              | `admin:access` + `people:appoint` (and, through `admin`, `people:write`) |
   | `team:<key>:member` | `admin:access` + `people:write`, or the Lead of that team                |
   | `team:<key>:lead`   | `admin:access` + `people:appoint`                                        |
+  | `association`       | `admin:access` + `associations:review`                                   |
 
 - unless Master Admin, the actor holds every permission the role grants, and the role does not inherit a built-in role.
 
@@ -436,6 +438,23 @@ Deploy this before the backend and dashboard that use it, then (PoliNetworkOrg/a
 
 4. Grant the internal scope `idp:people:roles` to the backend client on its application page. Reads work without it.
 5. Send one role command from the backend for a test account, and check that the audit log shows `via: people`.
+
+#### Association representatives
+
+Representatives of student associations open the association portal in the admin dashboard. Most have no PoliNetwork APS account and sign in with Google. Their access is a role here, like any other permission; which association each one represents is the backend's record, and the backend checks both (PoliNetworkOrg/admin#207).
+
+- `associations:manage` opens the portal. `associations:review` approves registrations, access requests and collaborators, and implies `associations:manage`, so an approver always holds what the representative role grants.
+- The Direttivo approves: migration `0029` gives the built-in `direttivo` role `associations:review` and `admin:access` (the dashboard is where approvals happen, and the `association` rule needs both), so Presidente and Segretario approve too. Administrators can still give `associations:review` to another role.
+- When an approver approves a representative, the backend sends a People command `{ kind: "association", active: true }` with the approver as actor; when the person no longer represents any association, `active: false`. Every representative is approved, collaborators included.
+- The `association` rule also holds on the RBAC page and through the MCP server: assigning or revoking a role bound to `association`, or a role inheriting one, needs `admin:access` + `associations:review` besides `idp:roles:assign`, so holding `idp:roles:assign` and `associations:manage` doesn't skip the approval. Anyone may still give up their own role. Roles bound to the other kinds stay assignable there with `idp:roles:assign` and bounded delegation alone. Outside the Master Admin override, nobody gives themselves such a role there either.
+- Editing the role graph is held to the same rule: making a role people already hold inherit the representative role, or stop inheriting it, binding or unbinding such a role to `association`, or deleting it, needs `admin:access` + `associations:review` (Master Admin aside), and a reviewer cannot give the binding to a role they already hold.
+- While no role is bound to `association`, approving (`{ kind: "association", active: true }`) applies nothing, so Auth refuses it with `409` and exactly `{ "error": "No role is bound to association in Auth, so the representative was not approved." }`, and the backend records a role issue. A locally approved representative still has no portal access until Auth grants the role. `active: false` succeeds: there is nothing to take back.
+
+To deploy (PoliNetworkOrg/auth#115):
+
+1. Migrate (`0029_association_binding`). It allows the `association` binding, adds both permissions and gives `direttivo` `associations:review` and `admin:access`; otherwise only Master Admin holds them. If someone already created `associations:manage` or `associations:review` by hand and gave it to a role, or linked it by an implication, the migration stops without changing anything: remove those grants and implications (or the permission) and migrate again, so that nobody approves who wasn't meant to. Don't remove the implication of `associations:manage` from `associations:review`: approvals would then be refused with "This role grants permissions you do not hold".
+2. Create a role "Referente associazione" with `associations:manage` only (no `admin:access`), and bind it to `association`. Bind exactly one role.
+3. Check that Google sign-in is configured (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`): without it, representatives without a PoliNetwork APS account can't sign in.
 
 ## MCP server
 

@@ -4,8 +4,10 @@ import { contactEmails } from "./contact-email";
 import { inheritedBuiltInRoleChanges, mayDelegateMutation } from "./rbac-delegation";
 import {
   PEOPLE_BINDING_PATTERN,
+  handAssignmentProblem,
   peopleBindingBuiltInProblem,
   peopleBindingProblem,
+  ruledBindingGraphProblem,
 } from "./people-binding";
 import { logAuthorizationDenial } from "./denial-log";
 import { resolveSubject } from "./merged-subjects";
@@ -278,6 +280,12 @@ async function withRbacWriteLock<T>(
             : "This change exceeds your delegated authority. Ask a Master Admin.",
         );
       }
+      // Graph edits that give or take back a reviewed role (association) to its holders.
+      const ruled = ruledBindingGraphProblem(catalog, next, actorId, access);
+      if (ruled) {
+        logAuthorizationDenial(actorId, "rbac-store", ["people-rule"]);
+        throw new RbacError(403, ruled);
+      }
       const after = await auditSnapshot(transaction, next, operation, targetId);
       await transaction
         .insert(rbacAuditEvent)
@@ -454,9 +462,13 @@ export async function setRolePeopleBinding(
     const current = requireRole(catalog, roleId);
     if (binding !== null) {
       if (!PEOPLE_BINDING_PATTERN.test(binding))
-        throw new RbacError(400, "Choose admin, capo, or a team key with member or lead.", {
-          peopleBinding: "Use admin, capo, team:<key>:member or team:<key>:lead.",
-        });
+        throw new RbacError(
+          400,
+          "Choose admin, capo, association, or a team key with member or lead.",
+          {
+            peopleBinding: "Use admin, capo, association, team:<key>:member or team:<key>:lead.",
+          },
+        );
       const problem = peopleBindingProblem(catalog, current);
       if (problem) throw new RbacError(400, problem);
       const builtIn = peopleBindingBuiltInProblem(catalog, current);
@@ -528,13 +540,17 @@ export function handAssignableRole() {
   return or(eq(role.managed, false), inArray(role.key, MASTER_ASSIGNED_ROLE_KEYS));
 }
 
-/** Refuses a hand-made change to a role that takes none, or that only a Master Admin makes. */
+/**
+ * Refuses a hand-made change to a role that takes none, that only a Master Admin makes, or whose
+ * People binding needs more than `idp:roles:assign` (`HAND_ASSIGNMENT_RULED_KINDS`).
+ */
 function requireHandAssignment(
   actorId: string,
   catalog: RbacCatalog,
   target: RoleSummary,
   access: ResolvedAccess,
   verb: "assigned" | "revoked",
+  userId: string,
 ) {
   if (!takesHandAssignments(target))
     throw new RbacError(400, `Managed roles cannot be ${verb} by hand.`);
@@ -553,6 +569,18 @@ function requireHandAssignment(
       `Only a Master Admin can ${action} ${target.name}, because it also gives ${roleNames(catalog, builtIn)}.`,
     );
   }
+  const refused = handAssignmentProblem({
+    catalog,
+    actorId,
+    actor: access,
+    targetId: userId,
+    role: target,
+    action: verb === "assigned" ? "assign" : "unassign",
+  });
+  if (refused) {
+    logAuthorizationDenial(actorId, "rbac-store", ["people-rule"]);
+    throw new RbacError(403, refused);
+  }
 }
 
 export async function assignRole(actorId: string, roleId: string, requestedId: string) {
@@ -561,7 +589,7 @@ export async function assignRole(actorId: string, roleId: string, requestedId: s
     // the lock merges take, so a merge can't land between this and the write.
     const userId = (await resolveSubject(requestedId, transaction)) ?? requestedId;
     const target = requireRole(catalog, roleId);
-    requireHandAssignment(actorId, catalog, target, access, "assigned");
+    requireHandAssignment(actorId, catalog, target, access, "assigned", userId);
     const [found] = await transaction.select({ id: user.id }).from(user).where(eq(user.id, userId));
     if (!found) throw new RbacError(404, "That person was not found.");
     await transaction
@@ -579,7 +607,7 @@ export async function unassignRole(actorId: string, roleId: string, requestedId:
     async (transaction, catalog, access) => {
       const userId = (await resolveSubject(requestedId, transaction)) ?? requestedId;
       const target = requireRole(catalog, roleId);
-      requireHandAssignment(actorId, catalog, target, access, "revoked");
+      requireHandAssignment(actorId, catalog, target, access, "revoked", userId);
       await transaction
         .delete(userRole)
         .where(and(eq(userRole.roleId, roleId), eq(userRole.userId, userId)));

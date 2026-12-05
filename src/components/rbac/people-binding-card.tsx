@@ -17,19 +17,20 @@ import {
 } from "@/components/ui/select";
 import { errorMessage } from "@/lib/action-error";
 
-type Kind = "none" | "admin" | "capo" | "member" | "lead";
+type Kind = "none" | "admin" | "capo" | "association" | "member" | "lead";
 
 const KINDS: { value: Kind; label: string }[] = [
   { value: "none", label: "Not managed from People" },
   { value: "admin", label: "Admin of the Telegram groups" },
   { value: "capo", label: "Capo Admin" },
+  { value: "association", label: "Representative of an association" },
   { value: "member", label: "Team member" },
   { value: "lead", label: "Team Lead" },
 ];
 
 function bindingOf(kind: Kind, team: string) {
   if (kind === "none") return null;
-  if (kind === "admin" || kind === "capo") return kind;
+  if (kind === "admin" || kind === "capo" || kind === "association") return kind;
   return `team:${team.trim().toLowerCase()}:${kind}`;
 }
 
@@ -108,6 +109,13 @@ export function PeopleBindingCard({
                   </SelectContent>
                 </Select>
               </Field>
+              {kind === "association" && (
+                <p className="text-sm leading-6 text-muted-foreground">
+                  Given and taken back by the backend when the Direttivo, or anyone holding
+                  associations:review and admin:access, approves or ends a representation. Only they
+                  can assign it by hand too. Bind only the role that grants associations:manage.
+                </p>
+              )}
               {(kind === "member" || kind === "lead") && (
                 <Field
                   id="people-binding-team"

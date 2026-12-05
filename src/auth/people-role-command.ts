@@ -24,6 +24,7 @@ export const peopleCommandSchema = z
         z.discriminatedUnion("kind", [
           z.object({ kind: z.literal("admin"), active: z.boolean() }),
           z.object({ kind: z.literal("capo"), active: z.boolean() }),
+          z.object({ kind: z.literal("association"), active: z.boolean() }),
           z.object({
             kind: z.literal("team"),
             team: z.string().regex(/^[a-z0-9-]{1,32}$/),
@@ -66,6 +67,13 @@ export type PeopleCommandResult = {
 };
 
 export class PeopleCommandConflict extends Error {}
+
+/**
+ * The 409 answer to `{ kind: "association", active: true }` while no role is bound to
+ * `association`. The backend matches it exactly to keep the approval pending.
+ */
+export const UNBOUND_ASSOCIATION =
+  "No role is bound to association in Auth, so the representative was not approved.";
 
 export function peopleBoundRoles(catalog: RbacCatalog) {
   return catalog.roles.filter(
@@ -125,7 +133,13 @@ export function planPeopleCommand(
   for (const change of command.changes) {
     if (change.kind !== "team") {
       const keys = keysFor(change.kind);
-      if (!keys.length) continue; // An unbound concept remains local to People.
+      if (!keys.length) {
+        // Approving a representative grants access only through Auth, so it never stays local:
+        // report it instead of answering success with nothing applied.
+        if (change.kind === "association" && change.active)
+          throw new PeopleCommandConflict(UNBOUND_ASSOCIATION);
+        continue; // An unbound concept remains local to People.
+      }
       if (change.active) give(keys, change.kind);
       else remove(keys);
     } else {
