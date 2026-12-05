@@ -16,7 +16,7 @@ so the three run together on your machine. The [README](README.md) explains how 
   ```
 
   Open a new shell afterwards. The pnpm version comes from `devEngines` in `package.json` and is downloaded when needed.
-  Production images use Node 22.
+  Production images use Node 22. For the full stack, make Node 22 available as `node` to generate the backend key.
 
 ## Set up Auth on its own
 
@@ -33,6 +33,8 @@ vp run dev
   test personas plus 60 fake people. It refuses to run against anything but a local database.
 - `vp run dev` serves Auth on **http://localhost:3003**. Pick a persona under **Dev sign-in** on the login page:
   **Ada Admin** is Master Admin and holds every permission.
+- For a script or agent, use the [README's persona login examples](README.md#run-locally). Run the checks in
+  [Validation](README.md#validation) before opening a PR.
 
 No provider credentials (Google, Microsoft, Telegram) are needed: the personas cover sign-in. To try a real provider,
 copy its variables from `.env.example` into `.env.local`.
@@ -55,8 +57,8 @@ recording a migration, so a later `db:migrate` fails on changes that already exi
 
 ## Connect the local stack
 
-The backend accepts only access tokens issued by Auth, and the admin dashboard signs people in through Auth. To work
-on them with real data, run all three and register two applications in your local Auth. Do this once; the
+The backend verifies access tokens issued by Auth, and the admin dashboard signs people in through Auth. To exercise
+that flow with synthetic local data, run all three and register two applications in your local Auth. Do this once; the
 [backend](https://github.com/PoliNetworkOrg/backend/blob/main/CONTRIBUTING.md) and
 [admin](https://github.com/PoliNetworkOrg/admin/blob/main/CONTRIBUTING.md) guides link here.
 
@@ -70,6 +72,10 @@ needs none of this:
 | Backend | http://localhost:3000 | PostgreSQL on 55433, Redis on 56379                     |
 | Admin   | http://localhost:3001 | Redis on 56380, for sessions only (never the backend's) |
 
+Start with [Auth on its own](#set-up-auth-on-its-own), then follow the steps below in order. Setup commands run from the
+root of the relevant repository. Keep one terminal open for each development server. For parallel checkouts, see
+[Run multiple local stacks](#run-multiple-local-stacks) before choosing your URLs and ports.
+
 ### 1. Turn on the backend resources in Auth
 
 Add to Auth's `.env.local`, then restart `vp run dev`:
@@ -79,12 +85,14 @@ OAUTH_BACKEND_RESOURCE_URI=https://backend.internal.polinetwork.org
 OAUTH_INTERNAL_RESOURCE_URI=https://localhost:3003/api/internal
 ```
 
-These are identifiers (token audiences), not addresses: nothing is ever requested at them. Auth requires both, as
-distinct HTTPS URLs, and the backend and the dashboard must use the same values.
+These are token audiences. Requests go to the configured service origins. Auth requires two distinct HTTPS audience
+identifiers. The backend must use both values, and the dashboard must use the backend audience as `BACKEND_RESOURCE`.
 
 ### 2. Generate the backend's key pair
 
-The backend proves who it is to Auth with a private key. Generate an Ed25519 pair:
+Follow [Set up the backend](https://github.com/PoliNetworkOrg/backend/blob/main/CONTRIBUTING.md#set-up-the-backend)
+through `bun db:migrate`. Let the server wait until registration is complete. The backend proves who it is to Auth
+with a private key. Generate an Ed25519 pair:
 
 ```sh
 node -e 'const c=require("node:crypto");const{privateKey}=c.generateKeyPairSync("ed25519");const jwk={...privateKey.export({format:"jwk"}),kid:c.randomUUID(),alg:"EdDSA"};const{d,...pub}=jwk;console.log("OAUTH_BACKEND_PRIVATE_JWK=\x27"+JSON.stringify(jwk)+"\x27\n\nPublic JWKS to paste in Auth:\n"+JSON.stringify({keys:[pub]}))'
@@ -104,20 +112,22 @@ Sign in as Ada Admin and open **Applications** → new application (`/applicatio
    `idp:people:roles` (only needed to change People roles).
 5. Create it and copy its **client ID**.
 
-Put the client ID in Auth's `.env.local` and restart Auth:
+Put the client ID in Auth's `.env.local`:
 
 ```sh
 OAUTH_BACKEND_CLIENT_ID=<the backend's client ID>
 ```
 
-Then finish the backend's `.env` as described in the
-[backend guide](https://github.com/PoliNetworkOrg/backend/blob/main/CONTRIBUTING.md#connect-it-to-auth), and start it.
-
-Optionally, let Auth notify the backend at once when access changes, instead of waiting for its 30-second poll:
+For immediate access-change notifications, you can also set an event URL in the same file. The backend polls the
+snapshot every 30 seconds.
 
 ```sh
 OAUTH_BACKEND_EVENTS_URL=http://localhost:3000/internal/events
 ```
+
+Restart Auth with `vp run dev`. Then fill in the backend's `.env` as described in
+[Connect it to Auth](https://github.com/PoliNetworkOrg/backend/blob/main/CONTRIBUTING.md#connect-it-to-auth) and start
+the backend with `bun dev`. Restart the backend after any later change to its `.env`.
 
 ### 4. Register the admin dashboard
 
@@ -132,20 +142,51 @@ New application again:
    - _What it may ask people for_: `openid`, `profile`, `email`, `offline_access`
    - _PoliNetwork APIs it may call for them_: `backend:admin`
    - **Post-logout redirect URIs**: `http://localhost:3001/login`
+   - Under **Logout**, enable **Signing out of the app also ends the PoliNetwork session**.
 5. Create it, and copy the **client ID** and the **client secret**: the secret is shown only once.
 
-They go into the dashboard's `.env`, as described in the
-[admin guide](https://github.com/PoliNetworkOrg/admin/blob/main/CONTRIBUTING.md#connect-it-to-auth).
+Follow [Set up the dashboard](https://github.com/PoliNetworkOrg/admin/blob/main/CONTRIBUTING.md#set-up-the-dashboard)
+through copying the env example, then [Connect it to Auth](https://github.com/PoliNetworkOrg/admin/blob/main/CONTRIBUTING.md#connect-it-to-auth)
+to start the dedicated Redis, add the credentials to `.env` and run `pnpm dev`. Restart Admin after changes to `.env`.
 
 ### 5. Check it works
 
-With all three running, open http://localhost:3001, sign in as Ada Admin and open a page with backend data, such as
-the Telegram groups. If it fails, the backend log names the cause: a missing scope, an unknown client, or a snapshot
-that could not be pulled.
+1. Open http://localhost:3001 and sign in as Ada Admin. If Auth offers a passkey, choose **Skip** for this smoke test.
+   If Auth asks for consent, allow the dashboard to proceed.
+2. Open **Telegram → Groups**. The list loads from the backend and can be empty until you seed the backend.
+3. Sign out from the dashboard. If Auth asks for confirmation, choose **Sign out**. The browser should return to
+   `http://localhost:3001/login`. Start sign-in again and confirm Auth shows the persona picker, which verifies that
+   the IdP session ended.
+
+If the dashboard cannot load backend data, look for `[IDP]` messages in the backend log about scope, client credentials
+or the access snapshot.
 
 A persona can only see what its permissions allow, and a permission that does not exist in Auth is held by nobody,
 not even Master Admin. If a dashboard page stays hidden for Ada Admin, check that its permission exists at
 `/access/permissions`.
+
+## Run multiple local stacks
+
+Use a unique Compose project name per checkout and service. On Naydra, let Docker allocate each dependency's host port.
+In the Auth checkout, after copying `.env.local.example`, run:
+
+```sh
+export COMPOSE_PROJECT_NAME=auth-my-worktree AUTH_DB_HOST_PORT=0
+vp run dev:db
+docker compose port db 5432
+```
+
+Set `DB_PORT` in `.env.local` to the port printed above, then run `vp run dev:setup`. Keep the exports in the shell
+that runs Compose commands, including `docker compose down -v` when removing the disposable database. Use the same
+pattern for [Backend](https://github.com/PoliNetworkOrg/backend/blob/main/CONTRIBUTING.md#parallel-checkouts) and
+[Admin](https://github.com/PoliNetworkOrg/admin/blob/main/CONTRIBUTING.md#parallel-checkouts).
+
+Choose a free `PORT` for each app process. For Auth, set `BETTER_AUTH_URL` in `.env.local` to its new HTTP origin
+and set `PORT` in the shell that runs `vp run dev`. Set Backend's `IDP_PUBLIC_URL` and Admin's `IDP_URL`
+to that Auth origin. For a different Backend port, update Admin's `BACKEND_URL` and any `OAUTH_BACKEND_EVENTS_URL` in
+Auth. For a different Admin port, use its new origin for `APP_URL`, both registered redirect URLs, and Backend's
+`ESIGN_DASHBOARD_URL`. Keep the OAuth audience identifiers identical across their consumers. They can stay at the
+values in this guide when the listening ports change.
 
 ## Pull requests
 
