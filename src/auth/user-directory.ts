@@ -1,7 +1,9 @@
 import { type SQL, and, asc, count, desc, eq, exists, inArray, not, or, sql } from "drizzle-orm";
+import { isNameVerified, nameStatus } from "./names";
 import { alias } from "drizzle-orm/pg-core";
 import { account, identityEvidence, passkey, role, user, userRole } from "../db/schema";
 import { contactEmails } from "./contact-email";
+import { mergedSubjectNames, mergedSubjectsOf, resolveSubject } from "./merged-subjects";
 import { logAuthorizationDenial } from "./denial-log";
 import { groupListings, traitConditions, searchCondition } from "./people-search";
 import { readIdentitySubject, refreshIdentityMembership } from "./identity-subject";
@@ -187,18 +189,24 @@ const assigner = alias(user, "assigner");
  * the same way their next token would be, including a fresh group check, so this page is
  * where to confirm what the list could only summarize.
  */
-export async function getUserDetail(actorId: string, userId: string): Promise<UserDetail> {
+export async function getUserDetail(actorId: string, requestedId: string): Promise<UserDetail> {
+  // A subject merged into someone else is that person now (`account-merge.ts`).
+  const early = (await resolveSubject(requestedId)) ?? requestedId;
   // Group checks finish before the read transaction starts. Someone unknown fails here and
   // is reported as not found once the actor has been authorized.
-  await refreshIdentityMembership(userId).catch(() => undefined);
+  await refreshIdentityMembership(early).catch(() => undefined);
   return withAuthorizedRbacRead(
     actorId,
     ["idp:users:read"],
     async (transaction, catalog, access) => {
+      // Again in the read's snapshot: a merge may have landed during the group check.
+      const userId = (await resolveSubject(requestedId, transaction)) ?? requestedId;
       const [person] = await transaction
         .select({
           id: user.id,
           name: user.name,
+          nameSource: user.nameSource,
+          nameConfirmedAt: user.nameConfirmedAt,
           email: user.email,
           image: user.image,
           createdAt: user.createdAt,
@@ -255,6 +263,14 @@ export async function getUserDetail(actorId: string, userId: string): Promise<Us
             .where(eq(userRole.userId, userId))
             .orderBy(role.key)
         : null;
+      // Whoever gave a role may since have been merged into someone else: name them as they are now.
+      const formerAssigners = await mergedSubjectNames(
+        (assignedRoles ?? []).flatMap((entry) =>
+          entry.assignedBy && entry.assignedByName === null ? [entry.assignedBy] : [],
+        ),
+        transaction,
+      );
+      const mergedIds = await mergedSubjectsOf(userId, transaction);
       const resolved = canReadPermissions
         ? resolveAccess(catalog, [
             ...(await assignedRoleKeys(userId, catalog, transaction)),
@@ -265,6 +281,8 @@ export async function getUserDetail(actorId: string, userId: string): Promise<Us
       return {
         id: person.id,
         name: person.name,
+        nameVerified: isNameVerified(person),
+        nameStatus: nameStatus(person),
         email: emails.get(person.id) ?? null,
         image: person.image,
         createdAt: person.createdAt.toISOString(),
@@ -283,6 +301,7 @@ export async function getUserDetail(actorId: string, userId: string): Promise<Us
           };
         }),
         passkeys,
+        mergedIds,
         telegramId: subject.telegramId,
         states: subject.states,
         assignedRoles:
@@ -291,7 +310,10 @@ export async function getUserDetail(actorId: string, userId: string): Promise<Us
             name: entry.name,
             assignedAt: entry.assignedAt?.toISOString() ?? null,
             assignedBy: entry.assignedBy
-              ? { id: entry.assignedBy, name: entry.assignedByName }
+              ? (formerAssigners.get(entry.assignedBy) ?? {
+                  id: entry.assignedBy,
+                  name: entry.assignedByName,
+                })
               : null,
           })) ?? null,
         roles: canReadRoles ? (resolved?.roles ?? []) : null,

@@ -14,15 +14,21 @@ import * as schema from "../db/schema";
 import { env } from "../env";
 import { AUTH_COOKIE_PREFIX, PASSKEY_UNSUPPORTED_COOKIE } from "./cookies";
 import { appEmail } from "./contact-email";
+import { ERROR_PAGE_URL, routeCallbackError } from "./callback-errors";
+import { offerMerge } from "./account-merge";
+import { recordCallbackAccount } from "./callback-account";
 import { startAccessDispatcher } from "./access-dispatcher";
 import { startDataRetention } from "./data-retention";
-import { getOidcClaims } from "./identity";
+import { getOidcClaims, getUserClaims } from "./identity";
+import { initialNames, syncNamesQuietly } from "./name-store";
+import { userNameFields } from "./names";
 import {
-  PASSKEY_PROMPT_PAGE,
+  POST_LOGIN_PAGE,
   SESSION_FRESH_AGE,
-  readPasskeyPromptState,
+  readPostLoginState,
   shouldOfferPasskey,
-} from "./passkey-prompt";
+  shouldConfirmName,
+} from "./post-login";
 import { ensureIdTokenKey, jwtOptions } from "./jwt-options";
 import { startKeyPruning } from "./key-pruning";
 import { logAuthorizationDenial } from "./denial-log";
@@ -31,6 +37,8 @@ import { finishMcpRegistration, mcpAuthorizationRequest, mcpResource } from "./m
 import { hasIdpPermission } from "./idp-access";
 import { canAdministerIdp } from "./oidc-admin";
 import { validateClientJwks } from "./client-jwks";
+import { unusedAccountPaths } from "./account-endpoints";
+import { accountIssuer, accountIssuerField } from "./account-issuer";
 import { rawClientMutationPaths, refusedClientMutationPaths } from "./client-endpoints";
 import {
   apiScopes,
@@ -106,13 +114,23 @@ export const auth = betterAuth({
   secret: env.BETTER_AUTH_SECRET,
   database: drizzleAdapter(db, { provider: "pg", schema }),
   trustedOrigins: [new URL(env.BETTER_AUTH_URL).origin],
-  disabledPaths: ["/token", "/unlink-account", ...rawClientMutationPaths],
+  // Auth's own page, in its design, instead of Better Auth's bare one. Failures inside an
+  // application's sign-in are routed on from there by `routeCallbackError`.
+  onAPIError: { errorURL: ERROR_PAGE_URL },
+  disabledPaths: ["/token", "/unlink-account", ...unusedAccountPaths, ...rawClientMutationPaths],
   socialProviders:
     env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
       ? {
           google: {
             clientId: env.GOOGLE_CLIENT_ID,
             clientSecret: env.GOOGLE_CLIENT_SECRET,
+            // Changes nothing about the user; it notes the account (keyed by Google's `sub`, as
+            // the provider's `accountSubject` does), in case it turns out to belong to someone
+            // else during a link and a merge can be offered.
+            mapProfileToUser: async (profile) => {
+              await recordCallbackAccount("google", profile.sub);
+              return {};
+            },
           },
         }
       : {},
@@ -199,6 +217,19 @@ export const auth = betterAuth({
       }
     }),
     after: createAuthMiddleware(async (context) => {
+      if (context.path === "/callback/:id") {
+        // A login that belongs to another user, linked by someone signed in: offer to merge.
+        // If the offer can't be recorded, the link fails as it did before merges existed.
+        const merge = await offerMerge(context).catch((error: unknown) => {
+          console.error(
+            "Couldn't offer an account merge:",
+            error instanceof Error ? error.message : "non-error value thrown",
+          );
+          return null;
+        });
+        if (merge) throw context.redirect(merge);
+        return await routeCallbackError(context);
+      }
       if (context.path === "/oauth2/register") {
         const registered = registeredClientSchema.safeParse(context.context.returned);
         if (registered.success) await finishMcpRegistration(registered.data.client_id);
@@ -225,13 +256,43 @@ export const auth = betterAuth({
       }
     }),
   },
+  user: {
+    // Owned by this app: see `names.ts`. `input: false`, so only this app's code sets them.
+    additionalFields: userNameFields,
+  },
   account: {
+    // Owned by this app, not Better Auth: see `account-issuer.ts`.
+    additionalFields: accountIssuerField,
     accountLinking: {
       enabled: true,
       disableImplicitLinking: true,
       allowDifferentEmails: true,
       allowUnlinkingAll: false,
       trustedProviders: ["google", "pn-entra", "telegram"],
+    },
+  },
+  databaseHooks: {
+    user: {
+      create: {
+        // A guess from the provider's full name, until Entra's names or the person's own replace it.
+        before: async (data) => ({ data: { ...data, ...initialNames(data.name) } }),
+      },
+    },
+    account: {
+      create: {
+        // Every account Better Auth creates gets its provider's issuer, or is refused.
+        before: async (data) => ({
+          data: { ...data, issuer: accountIssuer(data.providerId, env.PN_ENTRA_TENANT_ID) },
+        }),
+        // Linking a PoliNetwork APS account sets the directory's names (`syncNames`).
+        after: async (data) => syncNamesQuietly(data.userId),
+      },
+    },
+    session: {
+      create: {
+        // Every sign-in, whatever the method, brings the names in line with the linked accounts.
+        after: async (data) => syncNamesQuietly(data.userId),
+      },
     },
   },
   session: { cookieCache: { enabled: false }, freshAge: SESSION_FRESH_AGE },
@@ -272,20 +333,22 @@ export const auth = betterAuth({
       clientRegistrationDefaultScopes: MCP_CLIENT_SCOPES,
       // Lets the login page name the requesting app before the user signs in.
       allowPublicClientPrelogin: true,
-      // Offers a passkey once, on the way to the app; the page continues the sign-in after.
+      // On the way to the app: confirm a self-declared name, then a passkey offer, once each.
+      // The page continues the sign-in after each step, which comes back here for the next one.
       postLogin: {
-        page: PASSKEY_PROMPT_PAGE,
+        page: POST_LOGIN_PAGE,
         consentReferenceId: () => undefined,
         shouldRedirect: async ({ headers, user, session }) => {
           const query = new URLSearchParams((await getOAuthProviderState())?.query ?? "");
-          return shouldOfferPasskey({
-            ...(await readPasskeyPromptState(user.id)),
+          const state = {
+            ...(await readPostLoginState(user.id)),
             unsupportedBrowser: parseCookies(headers.get("cookie") ?? "").has(
               PASSKEY_UNSUPPORTED_COOKIE,
             ),
             sessionCreatedAt: new Date(session.createdAt),
             prompt: query.get("prompt"),
-          });
+          };
+          return shouldConfirmName(state) || shouldOfferPasskey(state);
         },
       },
       // Administrators share one client pool instead of owning clients individually.
@@ -316,11 +379,11 @@ export const auth = betterAuth({
       idTokenExpiresIn: tokenLifetimes.idToken,
       customIdTokenClaims: async ({ user, scopes }) => ({
         ...standardIdTokenClaims(await withAppEmail(user, scopes), scopes),
-        ...(await getOidcClaims(user.id, scopes)),
+        ...(await getUserClaims(user.id, scopes)),
       }),
-      customUserInfoClaims: async ({ user, scopes }) => ({
+      customUserInfoClaims: async ({ user, scopes, requestedClaims }) => ({
         ...standardIdTokenClaims(await withAppEmail(user, scopes), scopes),
-        ...(await getOidcClaims(user.id, scopes)),
+        ...(await getUserClaims(user.id, scopes, requestedClaims ?? [])),
       }),
       customAccessTokenClaims: async ({ user, scopes }) => ({
         pn_subject_type: user ? "user" : "client",

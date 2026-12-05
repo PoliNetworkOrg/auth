@@ -144,12 +144,18 @@ export type UserRoleAssignment = {
 export type UserDetail = {
   id: string;
   name: string;
+  /** From the association's directory (PoliNetwork APS); otherwise the person declared it. */
+  nameVerified: boolean;
+  /** `nameVerified`, or whether the person confirmed a name they declared (`nameStatus`). */
+  nameStatus: "verified" | "self-declared" | "unconfirmed";
   email: string | null;
   image: string | null;
   createdAt: string;
   updatedAt: string;
   accounts: UserAccountSummary[];
   passkeys: number;
+  /** Former user IDs of other accounts merged into this one; they still name this person. */
+  mergedIds: string[];
   telegramId: string | null;
   /** Identity states checked now, the same way their next token would be. */
   states: string[];
