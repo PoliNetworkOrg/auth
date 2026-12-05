@@ -504,7 +504,7 @@ describe("association representatives", () => {
     });
     const editorRoles = ["referente", "hr-member"];
     const problem = (before: RbacCatalog, after: RbacCatalog, actorRoles = editorRoles) =>
-      ruledBindingGraphProblem(before, after, "actor", resolveAccess(after, actorRoles));
+      ruledBindingGraphProblem(before, after, "actor", resolveAccess(before, actorRoles));
     const refusal = /associations:review and admin:access/;
     expect(problem(withHeld([]), withHeld(["referente"]))).toMatch(refusal);
     expect(problem(withHeld(["referente"]), withHeld([]))).toMatch(refusal);
@@ -516,6 +516,13 @@ describe("association representatives", () => {
     // Unrelated edits, approvers and Master Admin pass.
     expect(problem(withHeld([]), withHeld(["design-member"]))).toBeNull();
     expect(problem(withHeld([]), withHeld(["referente"]), ["direttivo"])).toBeNull();
+    expect(problem(withHeld([]), withHeld(["referente"]), ["direttivo", "held"])).toBe(
+      "Nobody can give themselves a role.",
+    );
+    expect(problem(withHeld([]), withHeld([], "association"), ["direttivo", "held"])).toBe(
+      "Nobody can give themselves a role.",
+    );
+    expect(problem(withHeld(["referente"]), withHeld([]), ["direttivo", "held"])).toBeNull();
     expect(problem(withHeld([]), withHeld(["referente"]), [MASTER_ADMIN_ROLE_KEY])).toBeNull();
   });
 

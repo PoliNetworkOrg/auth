@@ -247,6 +247,8 @@ export function ruledBindingGraphProblem(
       ...[...was].filter((value) => !is.has(value)).map((value) => ["unassign", value] as const),
     ];
     for (const [action, value] of changed) {
+      // The actor's effective roles are from before the edit, including roles they inherit.
+      if (action === "assign" && old && actor.roles.includes(old.key)) return SELF_GRANT;
       const role = (next ?? old)!;
       const refused = ruleProblem({
         catalog: after,
