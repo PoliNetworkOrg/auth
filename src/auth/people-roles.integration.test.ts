@@ -31,7 +31,7 @@ vi.mock("./membership", () => ({
 
 import { db } from "../db/index";
 import { changePeopleRoles, readPeopleDirectory } from "./people-roles";
-import { assignRole, saveRole, setRolePeopleBinding, unassignRole } from "./rbac-store";
+import { assignRole, deleteRole, saveRole, setRolePeopleBinding, unassignRole } from "./rbac-store";
 
 const root = "people-root";
 const hr = "people-hr";
@@ -43,6 +43,7 @@ const representative = "people-representative";
 const assigner = "people-assigner";
 const handTarget = "people-hand-target";
 const handApprover = "people-hand-approver";
+const editor = "people-editor";
 const users = [
   root,
   hr,
@@ -54,6 +55,7 @@ const users = [
   assigner,
   handTarget,
   handApprover,
+  editor,
 ];
 const team = `t${randomUUID().slice(0, 8)}`;
 
@@ -133,6 +135,14 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
         "associations:review",
       ]);
       await assignRole(root, roles[`${team}-hand-approver`]!, handApprover);
+      // Edits roles and bindings and opens the portal, but approves nobody.
+      await role(`${team}-editor`, [
+        "idp:roles:write",
+        "idp:people:bind",
+        "admin:access",
+        "associations:manage",
+      ]);
+      await assignRole(root, roles[`${team}-editor`]!, editor);
     });
 
     afterAll(async () => {
@@ -356,6 +366,57 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       // Other bound roles stay assignable by hand with idp:roles:assign.
       await assignRole(assigner, roles[`${team}-member`]!, handTarget);
       await unassignRole(assigner, roles[`${team}-member`]!, handTarget);
+    });
+
+    it("refuses role edits that give or take back the association role to its holders", async () => {
+      const key = `${team}-held`;
+      const draft = (parents: string[]) => ({
+        key,
+        name: key,
+        description: "",
+        permissions: [],
+        parents,
+      });
+      const held = (await saveRole(root, draft([]))).id;
+      roles[key] = held;
+      await assignRole(root, held, handTarget);
+      const needsReview = { status: 403, message: expect.stringMatching(/associations:review/) };
+      // Inheriting the representative role would approve the role's holders.
+      await expect(saveRole(editor, draft([`${team}-referente`]), held)).rejects.toMatchObject(
+        needsReview,
+      );
+      // So would binding the held role to association.
+      await expect(setRolePeopleBinding(editor, held, "association")).rejects.toMatchObject(
+        needsReview,
+      );
+      // Taking it away from them is an end of representation, reviewed too.
+      await saveRole(root, draft([`${team}-referente`]), held);
+      await expect(saveRole(editor, draft([]), held)).rejects.toMatchObject(needsReview);
+      await expect(deleteRole(editor, held)).rejects.toMatchObject(needsReview);
+      // Edits that leave the association role where it is stay the editor's.
+      await saveRole(editor, { ...draft([`${team}-referente`]), description: "Held" }, held);
+      await saveRole(root, draft([]), held);
+      await deleteRole(editor, held);
+    });
+
+    it("refuses an approval while no role is bound to association", async () => {
+      const referente = roles[`${team}-referente`]!;
+      await setRolePeopleBinding(root, referente, null);
+      try {
+        const association = (active: boolean) => ({
+          ...command([{ kind: "association", active }]),
+          actor: board,
+        });
+        await expect(changePeopleRoles(association(true))).rejects.toMatchObject({
+          status: 409,
+          message:
+            "No role is bound to association in Auth, so the representative was not approved.",
+        });
+        // Ending a representation nobody can hold has nothing to take back.
+        await expect(changePeopleRoles(association(false))).resolves.toBeDefined();
+      } finally {
+        await setRolePeopleBinding(root, referente, "association");
+      }
     });
 
     it("lets idp:people:bind holders bind roles, only within the permissions they hold", async () => {

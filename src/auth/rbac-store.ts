@@ -7,6 +7,7 @@ import {
   handAssignmentProblem,
   peopleBindingBuiltInProblem,
   peopleBindingProblem,
+  ruledBindingGraphProblem,
 } from "./people-binding";
 import { logAuthorizationDenial } from "./denial-log";
 import { resolveSubject } from "./merged-subjects";
@@ -278,6 +279,12 @@ async function withRbacWriteLock<T>(
             ? `Only a Master Admin can change which roles give ${roleNames(next, builtIn)}.`
             : "This change exceeds your delegated authority. Ask a Master Admin.",
         );
+      }
+      // Graph edits that give or take back a reviewed role (association) to its holders.
+      const ruled = ruledBindingGraphProblem(catalog, next, actorId, access);
+      if (ruled) {
+        logAuthorizationDenial(actorId, "rbac-store", ["people-rule"]);
+        throw new RbacError(403, ruled);
       }
       const after = await auditSnapshot(transaction, next, operation, targetId);
       await transaction

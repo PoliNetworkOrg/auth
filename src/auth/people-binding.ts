@@ -203,6 +203,70 @@ export function handAssignmentProblem(change: PeopleRoleChange): string | null {
 }
 
 /**
+ * Why a change to the role graph (a role's parents, its People binding, deleting it) is refused
+ * because it gives or takes a binding of `HAND_ASSIGNMENT_RULED_KINDS` to people already holding
+ * a role; null otherwise. Making a held role inherit the representative role, or binding it to
+ * `association`, approves its holders just as assigning the role would, so the kind's rule holds.
+ * Master Admin passes every rule.
+ */
+export function ruledBindingGraphProblem(
+  before: RbacCatalog,
+  after: RbacCatalog,
+  actorId: string,
+  actor: ResolvedAccess,
+): string | null {
+  if (actor.roles.includes(MASTER_ADMIN_ROLE_KEY)) return null;
+  const ruled = (catalog: RbacCatalog, entry: RoleSummary | undefined) =>
+    new Set(
+      entry
+        ? expandRoleKeys(catalog, [entry.key]).flatMap((key) => {
+            const value = catalog.roles.find((other) => other.key === key)?.peopleBinding;
+            const binding = parsePeopleBinding(value);
+            return binding && HAND_ASSIGNMENT_RULED_KINDS.includes(binding.kind) ? [value!] : [];
+          })
+        : [],
+    );
+  const held = (entry: RoleSummary | undefined) =>
+    !!entry && (entry.managed || entry.memberCount > 0);
+  const general = (key: string) =>
+    actor.permissions.includes(ADMIN_ACCESS_PERMISSION) && actor.permissions.includes(key);
+  const heldBindings = actor.roles.flatMap((key) => {
+    const binding = parsePeopleBinding(
+      before.roles.find((entry) => entry.key === key)?.peopleBinding,
+    );
+    return binding ? [binding] : [];
+  });
+  for (const id of new Set([...before.roles, ...after.roles].map((entry) => entry.id))) {
+    const old = before.roles.find((entry) => entry.id === id);
+    const next = after.roles.find((entry) => entry.id === id);
+    if (!held(old) && !held(next)) continue;
+    const was = ruled(before, old);
+    const is = ruled(after, next);
+    const changed = [
+      ...[...is].filter((value) => !was.has(value)).map((value) => ["assign", value] as const),
+      ...[...was].filter((value) => !is.has(value)).map((value) => ["unassign", value] as const),
+    ];
+    for (const [action, value] of changed) {
+      const role = (next ?? old)!;
+      const refused = ruleProblem({
+        catalog: after,
+        actorId,
+        actor,
+        targetId: "",
+        role,
+        action,
+        binding: parsePeopleBinding(value)!,
+        general,
+        held: heldBindings,
+      });
+      if (refused)
+        return `People hold ${role.name}, so this change gives or takes back its role. ${refused}`;
+    }
+  }
+  return null;
+}
+
+/**
  * Whether the backend may change who holds `role` on the actor's behalf; a reason when not.
  *
  * - Only bound roles, and only while they carry no `idp:*` permission.

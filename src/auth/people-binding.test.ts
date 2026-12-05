@@ -10,6 +10,7 @@ import {
   peopleBindingProblem,
   peopleRoleChangeProblem,
   peopleRuleProblem,
+  ruledBindingGraphProblem,
 } from "./people-binding";
 import {
   type PermissionSummary,
@@ -495,6 +496,29 @@ describe("association representatives", () => {
     ).toBeNull();
   });
 
+  it("reviews graph edits that give or take back the association role to holders", () => {
+    const heldRole = { ...role("held", ["people:self"]), memberCount: 2 };
+    const withHeld = (parents: string[], binding: string | null = null, memberCount = 2) => ({
+      ...associations,
+      roles: [...associations.roles, { ...heldRole, parents, peopleBinding: binding, memberCount }],
+    });
+    const editorRoles = ["referente", "hr-member"];
+    const problem = (before: RbacCatalog, after: RbacCatalog, actorRoles = editorRoles) =>
+      ruledBindingGraphProblem(before, after, "actor", resolveAccess(after, actorRoles));
+    const refusal = /associations:review and admin:access/;
+    expect(problem(withHeld([]), withHeld(["referente"]))).toMatch(refusal);
+    expect(problem(withHeld(["referente"]), withHeld([]))).toMatch(refusal);
+    expect(problem(withHeld([]), withHeld([], "association"))).toMatch(refusal);
+    // Deleting a held role that gives it.
+    expect(problem(withHeld(["referente"]), associations)).toMatch(refusal);
+    // Nobody holds it yet: assigning it later is checked then.
+    expect(problem(withHeld([], null, 0), withHeld(["referente"], null, 0))).toBeNull();
+    // Unrelated edits, approvers and Master Admin pass.
+    expect(problem(withHeld([]), withHeld(["design-member"]))).toBeNull();
+    expect(problem(withHeld([]), withHeld(["referente"]), ["direttivo"])).toBeNull();
+    expect(problem(withHeld([]), withHeld(["referente"]), [MASTER_ADMIN_ROLE_KEY])).toBeNull();
+  });
+
   it("refuses a self-grant, and lets a representative give it up", () => {
     expect(giving(["approver"], { targetId: "actor" })).toBe("Nobody can give themselves a role.");
     expect(giving(["referente"], { targetId: "actor", action: "unassign" })).toBeNull();
@@ -534,8 +558,12 @@ describe("association representatives", () => {
     expect(planPeopleCommand(associations, ["referente"], command(false)).changes).toEqual([
       { role: "referente", action: "unassign" },
     ]);
-    // An unbound concept stays the backend's own: nothing to give.
-    expect(planPeopleCommand(catalog, [], command(true)).changes).toEqual([]);
+    // Approving with no role bound to association applies nothing, so it is refused, not
+    // reported as done; ending one has nothing to take back.
+    expect(() => planPeopleCommand(catalog, [], command(true))).toThrow(
+      "No role is bound to association in Auth, so the representative was not approved.",
+    );
+    expect(planPeopleCommand(catalog, [], command(false)).changes).toEqual([]);
     expect(describePeopleBoundRoles(associations).find((r) => r.key === "referente")).toEqual({
       key: "referente",
       name: "referente",
