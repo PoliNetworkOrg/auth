@@ -9,6 +9,7 @@ import {
 } from "@/auth/account.functions";
 import { authClient } from "@/auth/client";
 import { errorMessage } from "@/lib/action-error";
+import { rememberPasskeyDevice } from "@/lib/passkey-device";
 
 /**
  * Every action on the account page, sharing one busy key so only the button that started an
@@ -71,6 +72,7 @@ export function useAccountActions() {
             throw new Error("Passkeys aren't available in this browser.");
           const result = await authClient.passkey.addPasskey();
           if (result.error) throw new Error(result.error.message ?? "Unable to add a passkey.");
+          rememberPasskeyDevice();
           await refresh();
           return "Passkey added.";
         },
@@ -82,6 +84,7 @@ export function useAccountActions() {
         async () => {
           const result = await authClient.passkey.deletePasskey({ id });
           if (result.error) throw new Error(result.error.message ?? "Unable to remove passkey.");
+          // The refreshed list tells the passkeys panel whether any passkey is left.
           await refresh();
           return "Passkey removed.";
         },

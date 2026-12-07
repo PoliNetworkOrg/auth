@@ -1,10 +1,12 @@
 import { SearchInput } from "@/components/ui/search-input";
 import { Hint } from "@/components/ui/tooltip";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { BadgeCheck, Fingerprint, Plus, Search, Trash2 } from "lucide-react";
 import type { AccountDetails } from "@/auth/account.functions";
+import { usePasskeysUsed } from "@/components/access";
 import { Button } from "@/components/ui/button";
+import { forgetPasskeyDevice } from "@/lib/passkey-device";
 import { CollapsiblePanel, Panel, Spinner } from "./panel";
 import { shortDate } from "./time";
 import type { AccountActions } from "./use-account-actions";
@@ -17,6 +19,13 @@ export function PasskeysPanel({
   actions: AccountActions;
 }) {
   const locked = actions.busy !== null;
+  const passkeysUsed = usePasskeysUsed();
+  // With no passkey left on the account, this browser stops leading with one on the login
+  // page. Checked against the list the server just sent, so it also catches passkeys removed
+  // in another tab or on another device, and a removal here whose refresh failed.
+  useEffect(() => {
+    if (passkeysUsed && passkeys.length === 0) forgetPasskeyDevice();
+  }, [passkeysUsed, passkeys.length]);
   return (
     <Panel
       title="Passkeys"
