@@ -508,6 +508,21 @@ describe("association representatives", () => {
     const refusal = /associations:review and admin:access/;
     expect(problem(withHeld([]), withHeld(["referente"]))).toMatch(refusal);
     expect(problem(withHeld(["referente"]), withHeld([]))).toMatch(refusal);
+    const otherParent = {
+      ...role("referente-other", ["associations:manage"]),
+      peopleBinding: "association",
+    };
+    const withParent = (parent: string) => {
+      const graph = withHeld([parent]);
+      return { ...graph, roles: [...graph.roles, otherParent] };
+    };
+    expect(problem(withParent("referente"), withParent("referente-other"))).toMatch(refusal);
+    expect(
+      problem(withParent("referente"), withParent("referente-other"), ["direttivo"]),
+    ).toBeNull();
+    expect(
+      problem(withParent("referente"), withParent("referente-other"), ["direttivo", "held"]),
+    ).toBe("Nobody can give themselves a role.");
     expect(problem(withHeld([]), withHeld([], "association"))).toMatch(refusal);
     // Deleting a held role that gives it.
     expect(problem(withHeld(["referente"]), associations)).toMatch(refusal);

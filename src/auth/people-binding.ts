@@ -216,16 +216,18 @@ export function ruledBindingGraphProblem(
   actor: ResolvedAccess,
 ): string | null {
   if (actor.roles.includes(MASTER_ADMIN_ROLE_KEY)) return null;
-  const ruled = (catalog: RbacCatalog, entry: RoleSummary | undefined) =>
-    new Set(
-      entry
-        ? expandRoleKeys(catalog, [entry.key]).flatMap((key) => {
-            const value = catalog.roles.find((other) => other.key === key)?.peopleBinding;
-            const binding = parsePeopleBinding(value);
-            return binding && HAND_ASSIGNMENT_RULED_KINDS.includes(binding.kind) ? [value!] : [];
-          })
-        : [],
-    );
+  const ruled = (catalog: RbacCatalog, entry: RoleSummary | undefined) => {
+    const bindings = new Map<string, PeopleBinding>();
+    if (!entry) return bindings;
+    for (const key of expandRoleKeys(catalog, [entry.key])) {
+      const bound = catalog.roles.find((other) => other.key === key);
+      if (!bound) continue;
+      const binding = parsePeopleBinding(bound.peopleBinding);
+      if (binding && HAND_ASSIGNMENT_RULED_KINDS.includes(binding.kind))
+        bindings.set(`${bound.id}:${bound.peopleBinding}`, binding);
+    }
+    return bindings;
+  };
   const held = (entry: RoleSummary | undefined) =>
     !!entry && (entry.managed || entry.memberCount > 0);
   const general = (key: string) =>
@@ -243,10 +245,14 @@ export function ruledBindingGraphProblem(
     const was = ruled(before, old);
     const is = ruled(after, next);
     const changed = [
-      ...[...is].filter((value) => !was.has(value)).map((value) => ["assign", value] as const),
-      ...[...was].filter((value) => !is.has(value)).map((value) => ["unassign", value] as const),
+      ...[...is]
+        .filter(([key]) => !was.has(key))
+        .map(([, binding]) => ["assign", binding] as const),
+      ...[...was]
+        .filter(([key]) => !is.has(key))
+        .map(([, binding]) => ["unassign", binding] as const),
     ];
-    for (const [action, value] of changed) {
+    for (const [action, binding] of changed) {
       // The actor's effective roles are from before the edit, including roles they inherit.
       if (action === "assign" && old && actor.roles.includes(old.key)) return SELF_GRANT;
       const role = (next ?? old)!;
@@ -257,7 +263,7 @@ export function ruledBindingGraphProblem(
         targetId: "",
         role,
         action,
-        binding: parsePeopleBinding(value)!,
+        binding,
         general,
         held: heldBindings,
       });
