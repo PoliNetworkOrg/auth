@@ -187,6 +187,12 @@ Auth announces each merge to the backend with a Security Event Token, through th
 - **People commands** that still name B (sent before the event was handled) are applied to A.
 - **The People directory names pending merges.** `GET /api/internal/people-roles` lists, in `merged`, every merge whose event the backend hasn't accepted yet, oldest first and as the events will say. The users it lists already show the result, so apply those merges before reconciling roles: a read that arrives before the event must not end the roles of B's record.
 
+### Association representatives
+
+The association portal uses the People role command with a change of kind `association`. Approval requests `active: true` on behalf of an operator with both `admin:access` and `associations:review`. The backend requests `active: false` when the person no longer represents any association. The backend still checks the approved representation for each association.
+
+Bind one role granting `associations:manage` to `association`. A grant without a bound role is refused. The `held` keys in the People command response describe effective role membership, including inheritance. Credit administration uses `associations:credits:manage` independently of promotion approval.
+
 ## 6. Keys and rotation
 
 - **Signing keys:** the IdP's JWT keys rotate every 7 days, and their public keys overlap for 30 days. `auth-kit`'s key store follows the rotation.

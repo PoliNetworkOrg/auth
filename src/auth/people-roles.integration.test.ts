@@ -311,7 +311,11 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
          WHERE r.key = 'direttivo' ORDER BY p.key`,
       );
       expect(rows.map((row) => row.key)).toEqual(
-        expect.arrayContaining(["admin:access", "associations:review"]),
+        expect.arrayContaining([
+          "admin:access",
+          "associations:review",
+          "associations:credits:manage",
+        ]),
       );
     });
 
