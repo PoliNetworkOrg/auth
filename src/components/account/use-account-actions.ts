@@ -9,7 +9,7 @@ import {
 } from "@/auth/account.functions";
 import { authClient } from "@/auth/client";
 import { errorMessage } from "@/lib/action-error";
-import { forgetPasskeyDevice, rememberPasskeyDevice } from "@/lib/passkey-device";
+import { rememberPasskeyDevice } from "@/lib/passkey-device";
 
 /**
  * Every action on the account page, sharing one busy key so only the button that started an
@@ -84,11 +84,7 @@ export function useAccountActions() {
         async () => {
           const result = await authClient.passkey.deletePasskey({ id });
           if (result.error) throw new Error(result.error.message ?? "Unable to remove passkey.");
-          // With no passkey left on the account, this browser stops leading with one. Asked of
-          // the server after the removal: another tab may have removed the others meanwhile.
-          // Best effort: the passkey is already gone, so a failed check mustn't report an error.
-          const remaining = await authClient.passkey.listUserPasskeys().catch(() => null);
-          if (remaining?.data?.length === 0) forgetPasskeyDevice();
+          // The refreshed list tells the passkeys panel whether any passkey is left.
           await refresh();
           return "Passkey removed.";
         },
