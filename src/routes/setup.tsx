@@ -4,7 +4,6 @@ import { Fingerprint, LoaderCircle, UserRound } from "lucide-react";
 import { toast } from "sonner";
 import { declinePasskeyPromptFn, getConsentApp, getSetupStep } from "@/auth/account.functions";
 import { authClient } from "@/auth/client";
-import { PASSKEY_UNSUPPORTED_COOKIE } from "@/auth/cookies";
 import { useViewer } from "@/components/access";
 import { ExpiredSignIn, useSignInExpiry } from "@/components/expired-sign-in";
 import { LoginLayout } from "@/components/login-page";
@@ -12,6 +11,7 @@ import { NameForm } from "@/components/name-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { errorMessage } from "@/lib/action-error";
+import { rememberPasskeyDevice, rememberPasskeysUnsupported } from "@/lib/passkey-device";
 
 /**
  * Where an app sign-in stops on its way to the app (see `postLogin` in `src/auth/index.ts`):
@@ -147,7 +147,7 @@ function NameStep({
         footer={
           <p className="text-center text-xs leading-5 text-muted-foreground">
             Then you'll continue to <span className="font-medium text-foreground">{appName}</span>.
-            You can change your name later from your PoliNetwork account.
+            You can change your name later from your PoliNetwork Auth account.
           </p>
         }
       />
@@ -166,8 +166,7 @@ function PasskeyStep({ appName, expiry }: { appName: string; expiry: Expiry }) {
     }
     // Nothing to offer in this browser: move on, and keep its next sign-ins from stopping here.
     setSupported(false);
-    const secure = window.location.protocol === "https:" ? "; Secure" : "";
-    document.cookie = `${PASSKEY_UNSUPPORTED_COOKIE}=1; Path=/; SameSite=Lax${secure}`;
+    rememberPasskeysUnsupported();
     void continueSignIn(expiry);
     // Once, when the step shows.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -181,6 +180,7 @@ function PasskeyStep({ appName, expiry }: { appName: string; expiry: Expiry }) {
         toast.error("The passkey wasn't added. Try again, or skip this step.");
       } else {
         toast.success("Passkey added.");
+        rememberPasskeyDevice();
         // Stay busy while the browser leaves for the application.
         if (await continueSignIn(expiry)) return;
       }
@@ -249,7 +249,7 @@ function PasskeyStep({ appName, expiry }: { appName: string; expiry: Expiry }) {
       <p className="text-center text-xs leading-5 text-muted-foreground">
         Either way, you'll continue to{" "}
         <span className="font-medium text-foreground">{appName}</span>. If you skip, we won't ask
-        again; you can add a passkey from your PoliNetwork account at any time.
+        again; you can add a passkey from your PoliNetwork Auth account at any time.
       </p>
     </StepCard>
   );
