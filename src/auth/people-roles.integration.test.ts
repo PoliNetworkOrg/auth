@@ -115,17 +115,19 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       await setRolePeopleBinding(root, roles[`${team}-lead`]!, `team:${team}:lead`);
       await assignRole(root, roles[`${team}-hr`]!, hr);
       await assignRole(root, roles[`${team}-binder`]!, binder);
-      // associations:* come from migration 0029, with associations:review implying :manage.
+      // associations:* are created by migration 0029, with associations:review implying :manage.
       await role(`${team}-referente`, ["associations:manage"]);
       await role(`${team}-approver`, ["admin:access", "associations:review"]);
       await setRolePeopleBinding(root, roles[`${team}-referente`]!, "association");
       await assignRole(root, roles[`${team}-approver`]!, approver);
       await assignRole(root, roles[`${team}-referente`]!, representative);
-      // Presidente inherits Direttivo, so its holder holds what migration 0029 gives the board.
-      const [presidente] = (
-        await pool.query<{ id: string }>(`SELECT id FROM role WHERE key = 'presidente'`)
-      ).rows;
-      await assignRole(root, presidente!.id, board);
+      // The migration grants nobody these permissions: administrators give them, here to a board role.
+      await role(`${team}-board`, [
+        "admin:access",
+        "associations:review",
+        "associations:credits:manage",
+      ]);
+      await assignRole(root, roles[`${team}-board`]!, board);
       // Hands out roles on the RBAC page and opens the portal, but approves nobody.
       await role(`${team}-assigner`, ["idp:roles:assign", "admin:access", "associations:manage"]);
       await assignRole(root, roles[`${team}-assigner`]!, assigner);
@@ -304,22 +306,31 @@ describe.skipIf(!process.env.PEOPLE_ROLES_TEST_DATABASE_URL)(
       expect(await assigned()).not.toContain(`${team}-referente`);
     });
 
-    it("seeds the Direttivo with what approving representatives needs", async () => {
-      const { rows } = await pool.query<{ key: string }>(
-        `SELECT p.key FROM role_permission rp
+    it("creates the association permissions with the implication and grants them to no role", async () => {
+      const keys = ["associations:manage", "associations:review", "associations:credits:manage"];
+      const { rows: created } = await pool.query<{ key: string; managed: boolean }>(
+        `SELECT key, managed FROM permission WHERE key = ANY($1) ORDER BY key`,
+        [keys],
+      );
+      expect(created.map((row) => row.key)).toEqual([...keys].sort());
+      expect(created.every((row) => !row.managed)).toBe(true);
+      // Only this suite's own fixtures hold them: no role the migration or the app seeds does.
+      const { rows: holders } = await pool.query<{ role: string }>(
+        `SELECT r.key AS role FROM role_permission rp
          JOIN role r ON r.id = rp.role_id JOIN permission p ON p.id = rp.permission_id
-         WHERE r.key = 'direttivo' ORDER BY p.key`,
+         WHERE p.key = ANY($1) AND r.key NOT LIKE $2`,
+        [keys, `${team}-%`],
       );
-      expect(rows.map((row) => row.key)).toEqual(
-        expect.arrayContaining([
-          "admin:access",
-          "associations:review",
-          "associations:credits:manage",
-        ]),
+      expect(holders).toEqual([]);
+      const { rows: implied } = await pool.query<{ key: string }>(
+        `SELECT p.key FROM permission_implication pi
+         JOIN permission r ON r.id = pi.permission_id AND r.key = 'associations:review'
+         JOIN permission p ON p.id = pi.implied_permission_id`,
       );
+      expect(implied.map((row) => row.key)).toEqual(["associations:manage"]);
     });
 
-    it("lets the Direttivo give and take back the association role, and not a representative", async () => {
+    it("lets a board role holding the approval permissions give and take back the association role, and not a representative", async () => {
       const association = (actor: string, active: boolean) => ({
         ...command([{ kind: "association", active }]),
         actor,
