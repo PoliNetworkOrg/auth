@@ -9,7 +9,7 @@ import {
 } from "@/auth/account.functions";
 import { authClient } from "@/auth/client";
 import { errorMessage } from "@/lib/action-error";
-import { rememberPasskeyDevice } from "@/lib/passkey-device";
+import { forgetPasskeyDevice, rememberPasskeyDevice } from "@/lib/passkey-device";
 
 /**
  * Every action on the account page, sharing one busy key so only the button that started an
@@ -78,12 +78,14 @@ export function useAccountActions() {
         },
         "Unable to add a passkey.",
       ),
-    removePasskey: (id: string) =>
+    /** `last`: the account has no other passkey, so this browser stops leading with one. */
+    removePasskey: (id: string, last = false) =>
       run(
         id,
         async () => {
           const result = await authClient.passkey.deletePasskey({ id });
           if (result.error) throw new Error(result.error.message ?? "Unable to remove passkey.");
+          if (last) forgetPasskeyDevice();
           await refresh();
           return "Passkey removed.";
         },

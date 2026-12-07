@@ -191,15 +191,8 @@ export function LoginPage({
                 {requestingApp ? `Sign in to ${requestingApp.name}` : "Sign in to continue"}
               </h1>
               <CardDescription className="text-balance">
-                {requestingApp
-                  ? "with PoliNetwork Auth, one account for every PoliNetwork application"
-                  : "to the application that sent you here, with PoliNetwork Auth"}
+                with PoliNetwork Auth, one account for every PoliNetwork application
               </CardDescription>
-            </>
-          ) : passkeysUsed ? (
-            <>
-              <h1 className="text-2xl font-bold tracking-tight">Welcome back</h1>
-              <CardDescription>Sign in to your PoliNetwork Auth account</CardDescription>
             </>
           ) : (
             <>

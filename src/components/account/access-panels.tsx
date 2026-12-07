@@ -50,7 +50,7 @@ export function PasskeysPanel({
                 size="sm"
                 className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive active:scale-[0.97] dark:hover:text-red-300"
                 disabled={locked}
-                onClick={() => void actions.removePasskey(passkey.id)}
+                onClick={() => void actions.removePasskey(passkey.id, passkeys.length === 1)}
               >
                 {actions.busy === passkey.id ? <Spinner /> : <Trash2 />}
                 Remove

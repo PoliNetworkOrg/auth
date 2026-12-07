@@ -172,7 +172,7 @@ function LinkStep({ data }: { data: Extract<LinkPageData, { request: LinkRequest
                     your {method.name} account.{" "}
                   </>
                 ) : null}
-                First, sign in to your PoliNetwork account
+                First, sign in to your PoliNetwork Auth account
                 {request.method === "telegram" ? ". Telegram can't be used to sign in." : "."}
               </CardDescription>
             </>
