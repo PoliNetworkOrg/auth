@@ -12,6 +12,7 @@ import { NameForm } from "@/components/name-form";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { errorMessage } from "@/lib/action-error";
+import { rememberPasskeyDevice } from "@/lib/passkey-device";
 
 /**
  * Where an app sign-in stops on its way to the app (see `postLogin` in `src/auth/index.ts`):
@@ -181,6 +182,7 @@ function PasskeyStep({ appName, expiry }: { appName: string; expiry: Expiry }) {
         toast.error("The passkey wasn't added. Try again, or skip this step.");
       } else {
         toast.success("Passkey added.");
+        rememberPasskeyDevice();
         // Stay busy while the browser leaves for the application.
         if (await continueSignIn(expiry)) return;
       }

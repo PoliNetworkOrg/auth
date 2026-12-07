@@ -18,6 +18,17 @@ export const AUTH_COOKIE_PREFIX = "pn-identity";
 export const PASSKEY_UNSUPPORTED_COOKIE = `${AUTH_COOKIE_PREFIX}.passkey-unsupported`;
 
 /**
+ * Set in a browser after a passkey sign-in or a passkey registration, so its login page leads
+ * with passkey sign-in. Without it, Google and PoliNetwork APS come first: most people
+ * reaching the page for the first time have no passkey. A device preference, not an
+ * identifier: its value is always `1`, and it outlives sign-out.
+ */
+export const PASSKEY_DEVICE_COOKIE = `${AUTH_COOKIE_PREFIX}.passkeys`;
+
+/** How long a browser remembers it uses passkeys: 400 days, the longest browsers keep a cookie. */
+export const PASSKEY_DEVICE_MAX_AGE = 400 * 24 * 60 * 60;
+
+/**
  * Set when someone clicks **Link** on `/link`, and read when the provider sends them back: only
  * then does the page return to the application by itself. Over HTTPS it carries the `__Host-`
  * prefix, so no other `*.polinetwork.org` site can set it.
