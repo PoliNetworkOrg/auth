@@ -78,14 +78,17 @@ export function useAccountActions() {
         },
         "Unable to add a passkey.",
       ),
-    /** `last`: the account has no other passkey, so this browser stops leading with one. */
-    removePasskey: (id: string, last = false) =>
+    removePasskey: (id: string) =>
       run(
         id,
         async () => {
           const result = await authClient.passkey.deletePasskey({ id });
           if (result.error) throw new Error(result.error.message ?? "Unable to remove passkey.");
-          if (last) forgetPasskeyDevice();
+          // With no passkey left on the account, this browser stops leading with one. Asked of
+          // the server after the removal: another tab may have removed the others meanwhile.
+          // Best effort: the passkey is already gone, so a failed check mustn't report an error.
+          const remaining = await authClient.passkey.listUserPasskeys().catch(() => null);
+          if (remaining?.data?.length === 0) forgetPasskeyDevice();
           await refresh();
           return "Passkey removed.";
         },
