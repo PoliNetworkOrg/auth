@@ -272,4 +272,28 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreS
     expect(location.pathname).toBe("/link");
     expect(location.searchParams.get("error")).toBe("account_already_linked_to_different_user");
   });
+
+  it("refuses a Telegram callback that completes a sign-in", async () => {
+    const owner = await signIn(unique());
+    const telegram = unique();
+    subjects.push(telegram);
+    await pool.query(
+      `INSERT INTO account (id, account_id, provider_id, issuer, user_id, updated_at)
+       VALUES ($1, $2, 'telegram', 'https://oauth.telegram.org', $3, now())`,
+      [randomUUID(), telegram, owner.userId],
+    );
+    // A sign-in started for a login provider, finished at Telegram's callback.
+    const other = browser();
+    const state = await post(other, "/sign-in/social", { provider: "pn-entra", callbackURL: "/" });
+    const url = new URL(`${BASE}/api/auth/callback/telegram`);
+    url.search = new URLSearchParams({ state, code: "code" }).toString();
+    next.subject = telegram;
+    const response = await handle(new Request(url, { headers: other.headers() }));
+
+    expect(response.status).toBe(302);
+    expect(response.headers.getSetCookie().join("\n")).not.toContain("session_token=");
+    const location = new URL(response.headers.get("location") ?? "", BASE);
+    expect(location.pathname).toBe("/error");
+    expect(location.searchParams.get("error")).toBe("TELEGRAM_LINK_ONLY");
+  });
 });

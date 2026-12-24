@@ -259,6 +259,12 @@ export const auth = betterAuth({
   user: {
     // Owned by this app: see `names.ts`. `input: false`, so only this app's code sets them.
     additionalFields: userNameFields,
+    // Link-only providers never sign anyone in, whichever request started the flow: the check on
+    // `/sign-in/social` above sees only how a sign-in begins, not the callback that finishes it.
+    validateUserInfo: ({ source }) =>
+      source.action === "sign-in" && isLinkOnlyProvider(source.oauth?.providerId)
+        ? { error: "TELEGRAM_LINK_ONLY" }
+        : undefined,
   },
   account: {
     // Owned by this app, not Better Auth: see `account-issuer.ts`.
