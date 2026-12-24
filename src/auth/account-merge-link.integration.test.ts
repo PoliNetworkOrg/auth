@@ -152,6 +152,33 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreS
     return { session, userId: owner!.user_id };
   }
 
+  /**
+   * Finishes at Telegram's callback, as `subject`, a sign-in started for a login provider, and
+   * expects the link-only refusal with no session.
+   */
+  async function expectTelegramRefused(subject: string) {
+    const session = browser();
+    const state = await post(session, "/sign-in/social", {
+      provider: "pn-entra",
+      callbackURL: "/",
+    });
+    const url = new URL(`${BASE}/api/auth/callback/telegram`);
+    url.search = new URLSearchParams({ state, code: "code" }).toString();
+    next.subject = subject;
+    // The subject as user agent, which sessions keep, to find any session this creates.
+    const response = await handle(
+      new Request(url, { headers: session.headers({ "user-agent": subject }) }),
+    );
+
+    expect(response.status).toBe(302);
+    expect(response.headers.getSetCookie().join("\n")).not.toContain("session_token=");
+    const location = new URL(response.headers.get("location") ?? "", BASE);
+    expect(location.pathname).toBe("/error");
+    expect(location.searchParams.get("error")).toBe("TELEGRAM_LINK_ONLY");
+    const { rows } = await pool.query(`SELECT id FROM session WHERE user_agent = $1`, [subject]);
+    expect(rows).toEqual([]);
+  }
+
   afterAll(async () => {
     try {
       await pool.query(
@@ -282,18 +309,47 @@ describe.skipIf(!process.env.RBAC_TEST_DATABASE_URL)("merge offers with PostgreS
        VALUES ($1, $2, 'telegram', 'https://oauth.telegram.org', $3, now())`,
       [randomUUID(), telegram, owner.userId],
     );
-    // A sign-in started for a login provider, finished at Telegram's callback.
-    const other = browser();
-    const state = await post(other, "/sign-in/social", { provider: "pn-entra", callbackURL: "/" });
-    const url = new URL(`${BASE}/api/auth/callback/telegram`);
-    url.search = new URLSearchParams({ state, code: "code" }).toString();
-    next.subject = telegram;
-    const response = await handle(new Request(url, { headers: other.headers() }));
+    await expectTelegramRefused(telegram);
+  });
 
-    expect(response.status).toBe(302);
-    expect(response.headers.getSetCookie().join("\n")).not.toContain("session_token=");
-    const location = new URL(response.headers.get("location") ?? "", BASE);
-    expect(location.pathname).toBe("/error");
-    expect(location.searchParams.get("error")).toBe("TELEGRAM_LINK_ONLY");
+  it("refuses an unknown Telegram identity even if the provider allows sign-ups", async () => {
+    const telegram = unique();
+    subjects.push(telegram);
+    const { auth } = await import("./index");
+    const { socialProviders } = await auth.$context;
+    const options = socialProviders.find(({ id }) => id === "telegram")!.options!;
+    expect(options.disableSignUp).toBe(true);
+    options.disableSignUp = false;
+    try {
+      await expectTelegramRefused(telegram);
+    } finally {
+      options.disableSignUp = true;
+    }
+    const { rows } = await pool.query(
+      `SELECT id FROM "user" WHERE email = $1
+       UNION ALL SELECT id FROM account WHERE account_id = $2`,
+      [`telegram.${telegram}@identity.invalid`, telegram],
+    );
+    expect(rows).toEqual([]);
+  });
+
+  it("links Telegram from a live session, and links the same account again", async () => {
+    const { session, userId } = await signIn(unique());
+    const telegram = unique();
+    subjects.push(telegram);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const state = await post(session, "/link-social", {
+        provider: "telegram",
+        callbackURL: "/link?method=telegram",
+        errorCallbackURL: "/link?method=telegram&result=failed",
+      });
+      const location = await callback(session, "telegram", state, telegram);
+      expect(location.pathname + location.search).toBe("/link?method=telegram");
+      const { rows } = await pool.query(
+        `SELECT user_id, provider_id FROM account WHERE account_id = $1`,
+        [telegram],
+      );
+      expect(rows).toEqual([{ user_id: userId, provider_id: "telegram" }]);
+    }
   });
 });
