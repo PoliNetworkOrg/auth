@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-start";
 import { getResponseStatus } from "@tanstack/react-start/server";
 import { actionErrorAdapter } from "@/lib/action-error";
+import { MAX_REQUEST_BODY_BYTES, requestTooLarge, withinRequestSize } from "@/lib/request-size";
 import { withSecurityHeaders } from "@/lib/security-headers";
 import { env } from "@/env";
 
@@ -20,6 +21,16 @@ const trustedOrigin = createServerOnlyFn(() => new URL(env.BETTER_AUTH_URL).orig
 const csrfMiddleware = createCsrfMiddleware({
   filter: (ctx) => ctx.handlerType === "serverFn",
   origin: (value) => value === trustedOrigin(),
+});
+
+/**
+ * Server functions and server routes (Better Auth's included) parse the whole body before any
+ * of their own checks run, so the size is checked here, for every request that may carry one.
+ */
+const requestSizeMiddleware = createMiddleware().server(async ({ request, next }) => {
+  if (request.method === "GET" || request.method === "HEAD") return next();
+  if (await withinRequestSize(request, MAX_REQUEST_BODY_BYTES)) return next();
+  return requestTooLarge();
 });
 
 /**
@@ -47,6 +58,11 @@ const securityHeadersMiddleware = createMiddleware().server(async ({ next }) => 
 });
 
 export const startInstance = createStart(() => ({
-  requestMiddleware: [securityHeadersMiddleware, csrfMiddleware, refusalStatusMiddleware],
+  requestMiddleware: [
+    securityHeadersMiddleware,
+    csrfMiddleware,
+    requestSizeMiddleware,
+    refusalStatusMiddleware,
+  ],
   serializationAdapters: [actionErrorAdapter],
 }));
