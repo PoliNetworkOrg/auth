@@ -103,3 +103,17 @@ export function isLoginProvider(providerId: string) {
 export function isLinkOnlyProvider(providerId: unknown) {
   return providerId === "telegram";
 }
+
+/**
+ * Better Auth's `validateUserInfo` answer for link-only providers: they may only link an account,
+ * so every other action is refused, including any that Better Auth adds later. Other providers,
+ * and methods without one, are never refused here.
+ */
+export function linkOnlyRefusal(source: {
+  action: string;
+  oauth?: { providerId: string } | undefined;
+}) {
+  return isLinkOnlyProvider(source.oauth?.providerId) && source.action !== "link-account"
+    ? { error: "TELEGRAM_LINK_ONLY" }
+    : undefined;
+}
