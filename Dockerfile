@@ -12,7 +12,7 @@ ARG PNPM_VERSION=12.3.4
 # target platform (the arm64 target would otherwise run them under QEMU).
 # Note: --platform must be on the image reference; BuildKit ignores it when
 # applied to a FROM that points at another stage.
-FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS build-base
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build-base
 ARG PNPM_VERSION
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
@@ -36,7 +36,7 @@ RUN pnpm run build && node docker/write-runtime-package.mjs
 
 # Toolchain for the target platform, used to install the runtime node_modules
 # for the architecture the image will actually run on.
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS target-base
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS target-base
 ARG PNPM_VERSION
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable && corepack prepare pnpm@${PNPM_VERSION} --activate
@@ -64,7 +64,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
 
 # Final runtime image: the built Nitro server output plus the minimal
 # production node_modules above.
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS runtime
+FROM node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS runtime
 ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3000
