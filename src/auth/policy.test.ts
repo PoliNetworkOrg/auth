@@ -6,6 +6,7 @@ import {
   identityStates,
   isLinkOnlyProvider,
   isLoginProvider,
+  linkOnlyRefusal,
   oidcIdentityClaims,
   standardIdTokenClaims,
 } from "./policy";
@@ -107,6 +108,25 @@ describe("identity states", () => {
     expect(isLoginProvider("polimi-email")).toBe(false);
     expect(isLinkOnlyProvider("telegram")).toBe(true);
   });
+});
+
+describe("link-only providers", () => {
+  const refused = { error: "TELEGRAM_LINK_ONLY" };
+  const telegram = { providerId: "telegram" };
+  it("may link an account", () => {
+    expect(linkOnlyRefusal({ action: "link-account", oauth: telegram })).toBeUndefined();
+  });
+  it.each(["sign-in", "create-user", "an-action-added-later"])("are refused on %s", (action) => {
+    expect(linkOnlyRefusal({ action, oauth: telegram })).toEqual(refused);
+  });
+  it.each(["sign-in", "create-user", "link-account", "an-action-added-later"])(
+    "don't affect other providers or methods on %s",
+    (action) => {
+      for (const providerId of ["google", "pn-entra"])
+        expect(linkOnlyRefusal({ action, oauth: { providerId } })).toBeUndefined();
+      expect(linkOnlyRefusal({ action })).toBeUndefined();
+    },
+  );
 });
 
 describe("standard ID token claims", () => {

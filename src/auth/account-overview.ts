@@ -125,7 +125,7 @@ export async function readAccountOverview(
  * The address saved at an account's last sign-in, or else the one in its ID token. The token
  * was accepted during the OAuth sign-in and is only read for a label here.
  */
-function signInEmail(saved: string | null, idToken: string | null) {
+export function signInEmail(saved: string | null, idToken: string | null) {
   if (saved && !isPlaceholderEmail(saved)) return saved;
   if (!idToken) return null;
   try {

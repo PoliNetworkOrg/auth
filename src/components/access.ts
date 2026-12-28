@@ -66,3 +66,8 @@ export function requireAccess(viewer: Viewer | null, ...permissions: ManagedPerm
 export function useProviders(): ProviderCapabilities {
   return useRouteContext({ from: "__root__", select: (context) => context.providers });
 }
+
+/** Whether this browser has signed in with, or added, a passkey before. */
+export function usePasskeysUsed(): boolean {
+  return useRouteContext({ from: "__root__", select: (context) => context.passkeysUsed });
+}

@@ -24,7 +24,7 @@ import {
 type Reader = Pick<typeof db, "select">;
 
 /** Entra object IDs of the person's accounts from the configured PoliNetwork tenant. */
-async function entraObjectIds(userId: string, reader: Reader): Promise<string[]> {
+export async function entraObjectIds(userId: string, reader: Reader): Promise<string[]> {
   if (!env.PN_ENTRA_TENANT_ID) return [];
   const rows = await reader
     .select({ externalId: identityEvidence.externalId })

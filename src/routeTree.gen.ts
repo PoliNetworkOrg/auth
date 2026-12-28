@@ -13,8 +13,12 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccessRouteRouteImport } from './routes/access/route'
 import { Route as ApplicationsRouteRouteImport } from './routes/applications/route'
 import { Route as ConsentRouteImport } from './routes/consent'
+import { Route as ErrorRouteImport } from './routes/error'
+import { Route as LinkRouteImport } from './routes/link'
 import { Route as LogoutRouteImport } from './routes/logout'
+import { Route as MergeRouteImport } from './routes/merge'
 import { Route as PasskeyRouteImport } from './routes/passkey'
+import { Route as SetupRouteImport } from './routes/setup'
 import { Route as UsersRouteRouteImport } from './routes/users/route'
 import { Route as AccessIndexRouteImport } from './routes/access/index'
 import { Route as ApiIdentityRouteImport } from './routes/api/identity'
@@ -59,14 +63,34 @@ const ConsentRoute = ConsentRouteImport.update({
   path: '/consent',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ErrorRoute = ErrorRouteImport.update({
+  id: '/error',
+  path: '/error',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LinkRoute = LinkRouteImport.update({
+  id: '/link',
+  path: '/link',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LogoutRoute = LogoutRouteImport.update({
   id: '/logout',
   path: '/logout',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MergeRoute = MergeRouteImport.update({
+  id: '/merge',
+  path: '/merge',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PasskeyRoute = PasskeyRouteImport.update({
   id: '/passkey',
   path: '/passkey',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SetupRoute = SetupRouteImport.update({
+  id: '/setup',
+  path: '/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const UsersRouteRoute = UsersRouteRouteImport.update({
@@ -196,8 +220,12 @@ export interface FileRoutesByFullPath {
   '/applications': typeof ApplicationsRouteRouteWithChildren
   '/users': typeof UsersRouteRouteWithChildren
   '/consent': typeof ConsentRoute
+  '/error': typeof ErrorRoute
+  '/link': typeof LinkRoute
   '/logout': typeof LogoutRoute
+  '/merge': typeof MergeRoute
   '/passkey': typeof PasskeyRoute
+  '/setup': typeof SetupRoute
   '/api/identity': typeof ApiIdentityRoute
   '/api/mcp': typeof ApiMcpRoute
   '/applications/$clientId': typeof ApplicationsClientIdRoute
@@ -224,8 +252,12 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/consent': typeof ConsentRoute
+  '/error': typeof ErrorRoute
+  '/link': typeof LinkRoute
   '/logout': typeof LogoutRoute
+  '/merge': typeof MergeRoute
   '/passkey': typeof PasskeyRoute
+  '/setup': typeof SetupRoute
   '/api/identity': typeof ApiIdentityRoute
   '/api/mcp': typeof ApiMcpRoute
   '/applications/$clientId': typeof ApplicationsClientIdRoute
@@ -256,8 +288,12 @@ export interface FileRoutesById {
   '/applications': typeof ApplicationsRouteRouteWithChildren
   '/users': typeof UsersRouteRouteWithChildren
   '/consent': typeof ConsentRoute
+  '/error': typeof ErrorRoute
+  '/link': typeof LinkRoute
   '/logout': typeof LogoutRoute
+  '/merge': typeof MergeRoute
   '/passkey': typeof PasskeyRoute
+  '/setup': typeof SetupRoute
   '/api/identity': typeof ApiIdentityRoute
   '/api/mcp': typeof ApiMcpRoute
   '/applications/$clientId': typeof ApplicationsClientIdRoute
@@ -289,8 +325,12 @@ export interface FileRouteTypes {
     | '/applications'
     | '/users'
     | '/consent'
+    | '/error'
+    | '/link'
     | '/logout'
+    | '/merge'
     | '/passkey'
+    | '/setup'
     | '/api/identity'
     | '/api/mcp'
     | '/applications/$clientId'
@@ -317,8 +357,12 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/consent'
+    | '/error'
+    | '/link'
     | '/logout'
+    | '/merge'
     | '/passkey'
+    | '/setup'
     | '/api/identity'
     | '/api/mcp'
     | '/applications/$clientId'
@@ -348,8 +392,12 @@ export interface FileRouteTypes {
     | '/applications'
     | '/users'
     | '/consent'
+    | '/error'
+    | '/link'
     | '/logout'
+    | '/merge'
     | '/passkey'
+    | '/setup'
     | '/api/identity'
     | '/api/mcp'
     | '/applications/$clientId'
@@ -380,8 +428,12 @@ export interface RootRouteChildren {
   ApplicationsRouteRoute: typeof ApplicationsRouteRouteWithChildren
   UsersRouteRoute: typeof UsersRouteRouteWithChildren
   ConsentRoute: typeof ConsentRoute
+  ErrorRoute: typeof ErrorRoute
+  LinkRoute: typeof LinkRoute
   LogoutRoute: typeof LogoutRoute
+  MergeRoute: typeof MergeRoute
   PasskeyRoute: typeof PasskeyRoute
+  SetupRoute: typeof SetupRoute
   ApiIdentityRoute: typeof ApiIdentityRoute
   ApiMcpRoute: typeof ApiMcpRoute
   DotwellKnownOauthAuthorizationServerSplatRoute: typeof DotwellKnownOauthAuthorizationServerSplatRoute
@@ -424,6 +476,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsentRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/error': {
+      id: '/error'
+      path: '/error'
+      fullPath: '/error'
+      preLoaderRoute: typeof ErrorRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/link': {
+      id: '/link'
+      path: '/link'
+      fullPath: '/link'
+      preLoaderRoute: typeof LinkRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/logout': {
       id: '/logout'
       path: '/logout'
@@ -431,11 +497,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LogoutRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/merge': {
+      id: '/merge'
+      path: '/merge'
+      fullPath: '/merge'
+      preLoaderRoute: typeof MergeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/passkey': {
       id: '/passkey'
       path: '/passkey'
       fullPath: '/passkey'
       preLoaderRoute: typeof PasskeyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/setup': {
+      id: '/setup'
+      path: '/setup'
+      fullPath: '/setup'
+      preLoaderRoute: typeof SetupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/users': {
@@ -661,8 +741,12 @@ const rootRouteChildren: RootRouteChildren = {
   ApplicationsRouteRoute: ApplicationsRouteRouteWithChildren,
   UsersRouteRoute: UsersRouteRouteWithChildren,
   ConsentRoute: ConsentRoute,
+  ErrorRoute: ErrorRoute,
+  LinkRoute: LinkRoute,
   LogoutRoute: LogoutRoute,
+  MergeRoute: MergeRoute,
   PasskeyRoute: PasskeyRoute,
+  SetupRoute: SetupRoute,
   ApiIdentityRoute: ApiIdentityRoute,
   ApiMcpRoute: ApiMcpRoute,
   DotwellKnownOauthAuthorizationServerSplatRoute:

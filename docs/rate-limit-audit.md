@@ -37,7 +37,7 @@ rules.
   resolve no address, so a client cannot create buckets of its own.
 - **Windows and concurrency (findings 2 and 3).** `src/auth/rate-limit.ts` replaces Better
   Auth's database storage with `rateLimit.customStorage`: one `INSERT ... ON CONFLICT DO
-UPDATE` per request on the existing `rate_limit` table decides admission against the
+  UPDATE` per request on the existing `rate_limit` table decides admission against the
   locked, latest row, using the database clock. `last_request` now holds the window start;
   neither accepted nor refused requests move it. No schema change or new infrastructure.
   Rows older than an hour are deleted at most once a minute per replica. Database errors
@@ -271,7 +271,9 @@ backend receiver, not `/oauth2/authorize` or `/oauth2/token`.
 
 The student email verifier separately enforces a 60-second resend cooldown by
 both user and recipient and a five-attempt challenge limit under the RBAC write
-lock. Those controls should remain unchanged. The provider's sign-in limits,
+lock. Those controls should remain unchanged. It also allows at most five codes per
+person in any 24 hours, counted in a separate table that new codes, confirmations and
+failed emails do not reset. The provider's sign-in limits,
 PKCE, state, nonce, signature checks, disabled account-linking paths and
 database-backed sharing must be retained.
 
