@@ -21,8 +21,8 @@ import { useAccess } from "@/components/access";
 import {
   canGrantPermission,
   canGrantRole,
+  canGrantRoleDraft,
   canInheritFrom,
-  canTogglePermission,
 } from "@/components/rbac/delegation";
 import { PickList } from "@/components/rbac/pick-list";
 import { useDraftErrors } from "@/components/rbac/use-draft-errors";
@@ -131,14 +131,24 @@ export function RoleForm({
             intrinsicImplications(permission.key).includes(entry.key),
         )
         .map((permission) => permission.name);
-      const outsideAuthority = !canGrantPermission(access, catalog, entry.key);
-      // Unchecking only narrows this role; the server still refuses anything wider.
-      const cannotToggle = !canTogglePermission(
-        access,
-        catalog,
-        entry.key,
-        preview.includes(entry.key),
-      );
+      const checked = preview.includes(entry.key);
+      // Unchecking only narrows this role; checking or resetting an override is allowed whenever
+      // the resulting effective permissions remain within the writer's authority.
+      const cannotToggle =
+        !checked &&
+        !canGrantRoleDraft(
+          access,
+          catalog,
+          toggleRoleDraftPermission(catalog, draft, entry.key, true, currentKey),
+          currentKey,
+        );
+      const resetDraft = {
+        ...draft,
+        permissions: draft.permissions.filter((key) => key !== entry.key),
+        deniedPermissions: denied.filter((key) => key !== entry.key),
+      };
+      const cannotResetOverride =
+        excluded && !canGrantRoleDraft(access, catalog, resetDraft, currentKey);
       return {
         key: entry.key,
         label: entry.name,
@@ -173,11 +183,11 @@ export function RoleForm({
                 label: fromParents ? "Use inherited" : "Reset override",
                 // Restoring an exclusion adds access; dropping a direct grant that is also
                 // inherited does not.
-                disabled: excluded && outsideAuthority,
+                disabled: cannotResetOverride,
                 onClick: () =>
                   change({
-                    permissions: draft.permissions.filter((key) => key !== entry.key),
-                    deniedPermissions: denied.filter((key) => key !== entry.key),
+                    permissions: resetDraft.permissions,
+                    deniedPermissions: resetDraft.deniedPermissions,
                   }),
               }
             : undefined,

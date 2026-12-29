@@ -731,3 +731,72 @@ describe("built-in roles given through inheritance", () => {
 function roleDraft(key: string) {
   return { key, name: key, description: "", parents: [] as string[], permissions: [] as string[] };
 }
+
+describe("resolveAccess with stored role cycles", () => {
+  it("does not leak cycle-truncated results across independently held roles", () => {
+    const cyclicCatalog: RbacCatalog = {
+      permissions: [
+        {
+          id: "p",
+          key: "p",
+          name: "P",
+          description: null,
+          managed: false,
+          implies: [],
+          roleCount: 0,
+          createdAt: null,
+          updatedAt: null,
+        },
+      ],
+      roles: [
+        {
+          id: "a",
+          key: "a",
+          name: "A",
+          description: null,
+          managed: false,
+          sourceState: null,
+          permissions: ["p"],
+          parents: ["b"],
+          memberCount: 0,
+          peopleBinding: null,
+          createdAt: null,
+          updatedAt: null,
+        },
+        {
+          id: "b",
+          key: "b",
+          name: "B",
+          description: null,
+          managed: false,
+          sourceState: null,
+          permissions: [],
+          parents: ["a"],
+          memberCount: 0,
+          peopleBinding: null,
+          createdAt: null,
+          updatedAt: null,
+        },
+        {
+          id: "limited",
+          key: "limited",
+          name: "Limited",
+          description: null,
+          managed: false,
+          sourceState: null,
+          permissions: [],
+          deniedPermissions: ["p"],
+          parents: ["a"],
+          memberCount: 0,
+          peopleBinding: null,
+          createdAt: null,
+          updatedAt: null,
+        },
+      ],
+    };
+
+    expect(resolveAccess(cyclicCatalog, ["b"]).permissions).toEqual(["p"]);
+    expect(resolveAccess(cyclicCatalog, ["limited", "b"]).permissions).toEqual(["p"]);
+    expect(resolveAccess(cyclicCatalog, ["b", "limited"]).permissions).toEqual(["p"]);
+  });
+});

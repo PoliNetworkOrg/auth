@@ -3,6 +3,8 @@ import {
   expandPermissionKeys,
   inheritedBuiltInRoles,
   type RbacCatalog,
+  type RoleDraft,
+  roleDraftPermissions,
   type RoleSummary,
   takesHandAssignments,
 } from "@/auth/rbac";
@@ -30,6 +32,21 @@ export function canTogglePermission(
   checked: boolean,
 ) {
   return checked || canGrantPermission(access, catalog, key);
+}
+
+/** Whether the writer holds every effective permission of a proposed role draft. */
+export function canGrantRoleDraft(
+  access: DelegationAccess,
+  catalog: RbacCatalog,
+  draft: RoleDraft,
+  currentKey?: string,
+) {
+  return (
+    access.isMasterAdmin ||
+    roleDraftPermissions(catalog, draft, currentKey).every((permission) =>
+      access.permissions.includes(permission),
+    )
+  );
 }
 
 export function canGrantRole(access: DelegationAccess, catalog: RbacCatalog, key: string) {

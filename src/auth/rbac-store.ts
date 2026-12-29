@@ -691,7 +691,10 @@ export async function searchUsers(
               )
             : undefined,
         )
-        .orderBy(user.name)
+        .orderBy(
+          ...(query.trim() ? [sql`case when ${user.id} = ${query.trim()} then 0 else 1 end`] : []),
+          user.name,
+        )
         .limit(25);
       const emails = await contactEmails(transaction, people);
       return people.map((person) => ({ ...person, email: emails.get(person.id) ?? null }));

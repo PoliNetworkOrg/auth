@@ -394,12 +394,20 @@ export function resolveAccess(catalog: RbacCatalog, roleKeys: Iterable<string>):
     return { roles, permissions: catalog.permissions.map((entry) => entry.key).sort() };
   const memo = new Map<string, string[]>();
   const visiting = new Set<string>();
-  const resolve = (key: string): string[] => {
-    if (memo.has(key)) return memo.get(key)!;
+  const resolve = (key: string): { permissions: string[]; cyclic: boolean } => {
+    const cached = memo.get(key);
+    if (cached) return { permissions: cached, cyclic: false };
     const role = index.roles.get(key);
-    if (!role || visiting.has(key) || key === MASTER_ADMIN_ROLE_KEY) return [];
+    if (!role || key === MASTER_ADMIN_ROLE_KEY) return { permissions: [], cyclic: false };
+    if (visiting.has(key)) return { permissions: [], cyclic: true };
     visiting.add(key);
-    const inherited = role.parents.flatMap(resolve);
+    let cyclic = false;
+    const inherited: string[] = [];
+    for (const parent of role.parents) {
+      const parentResult = resolve(parent);
+      if (parentResult.cyclic) cyclic = true;
+      inherited.push(...parentResult.permissions);
+    }
     const denied = new Set(role.deniedPermissions ?? []);
     const granted = [
       ...new Set([...expandPermissionKeys(catalog, role.permissions), ...inherited]),
@@ -408,10 +416,14 @@ export function resolveAccess(catalog: RbacCatalog, roleKeys: Iterable<string>):
     const required = closure(granted, intrinsicImplications);
     const result = [...required].filter((permission) => index.permissions.has(permission)).sort();
     visiting.delete(key);
-    memo.set(key, result);
-    return result;
+    // Cycle-truncated results depend on the traversal path, so never share them via memo.
+    if (!cyclic) memo.set(key, result);
+    return { permissions: result, cyclic };
   };
-  return { roles, permissions: [...new Set(held.flatMap(resolve))].sort() };
+  return {
+    roles,
+    permissions: [...new Set(held.flatMap((key) => resolve(key).permissions))].sort(),
+  };
 }
 
 /** Everything a single role confers, for explaining inheritance in the admin UI. */
