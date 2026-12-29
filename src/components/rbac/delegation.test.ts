@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
-import type { RbacCatalog } from "@/auth/rbac";
+import { type RbacCatalog, toggleRoleDraftPermission } from "@/auth/rbac";
 import {
   canAssignRole,
   canGrantPermission,
   canGrantRole,
+  canGrantRoleDraft,
   canInheritFrom,
+  canTogglePermission,
   confersBuiltInRole,
 } from "./delegation";
 
@@ -48,6 +50,59 @@ describe("delegation choices", () => {
         "write",
       ),
     ).toBe(true);
+  });
+
+  it("lets an effective permission be excluded without the authority to grant it", () => {
+    // A parent excluded `read`, so the writer holds `write` without what it implies.
+    const access = { isMasterAdmin: false, permissions: ["write"] };
+    expect(canTogglePermission(access, catalog, "write", true)).toBe(true);
+    expect(canTogglePermission(access, catalog, "write", false)).toBe(false);
+  });
+
+  it("checks the proposed draft when restoring an inherited permission whose parent excludes an implication", () => {
+    const parentExcludesRead: RbacCatalog = {
+      ...catalog,
+      roles: [
+        {
+          ...catalog.roles[0]!,
+          id: "write-only-parent",
+          key: "write-only-parent",
+          name: "Write-only parent",
+          permissions: ["write"],
+          deniedPermissions: ["read"],
+          parents: [],
+        },
+      ],
+    };
+    const childDraft = {
+      key: "child",
+      name: "Child",
+      description: "",
+      parents: ["write-only-parent"],
+      permissions: [],
+      deniedPermissions: ["write"],
+    };
+    const writeOnlyAccess = { isMasterAdmin: false, permissions: ["write"] };
+
+    // Restoring `write` on the child only restores `write` because the parent still excludes `read`.
+    const toggled = toggleRoleDraftPermission(
+      parentExcludesRead,
+      childDraft,
+      "write",
+      true,
+      "child",
+    );
+    expect(canGrantRoleDraft(writeOnlyAccess, parentExcludesRead, toggled, "child")).toBe(true);
+
+    // Without the parent's `read` exclusion, granting `write` would also grant `read`.
+    const directGrant = toggleRoleDraftPermission(
+      catalog,
+      { ...childDraft, parents: [], deniedPermissions: [] },
+      "write",
+      true,
+      "child",
+    );
+    expect(canGrantRoleDraft(writeOnlyAccess, catalog, directGrant, "child")).toBe(false);
   });
 
   it("includes inherited role permissions in the boundary", () => {

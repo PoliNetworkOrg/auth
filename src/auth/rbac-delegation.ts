@@ -36,6 +36,8 @@ export function mayDelegateMutation(
   access: ResolvedAccess,
   operation: string,
   targetId: string,
+  // Expanded roles would independently restore grants excluded by a child role.
+  heldRoleKeys: readonly string[] = access.roles,
 ): boolean {
   if (access.roles.includes(MASTER_ADMIN_ROLE_KEY)) return true;
   const held = new Set(access.permissions);
@@ -78,7 +80,7 @@ export function mayDelegateMutation(
     )
       return false;
   }
-  if (!subset(resolveAccess(after, access.roles).permissions)) return false;
+  if (!subset(resolveAccess(after, heldRoleKeys).permissions)) return false;
   // Only a Master Admin confers a built-in role, so nobody else may change which built-in
   // roles any role inherits, directly or through another role.
   if (inheritedBuiltInRoleChanges(before, after).length) return false;

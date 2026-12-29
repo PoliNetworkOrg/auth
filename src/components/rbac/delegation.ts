@@ -3,6 +3,8 @@ import {
   expandPermissionKeys,
   inheritedBuiltInRoles,
   type RbacCatalog,
+  type RoleDraft,
+  roleDraftPermissions,
   type RoleSummary,
   takesHandAssignments,
 } from "@/auth/rbac";
@@ -14,6 +16,34 @@ export function canGrantPermission(access: DelegationAccess, catalog: RbacCatalo
   return (
     access.isMasterAdmin ||
     expandPermissionKeys(catalog, [key]).every((permission) =>
+      access.permissions.includes(permission),
+    )
+  );
+}
+
+/**
+ * Whether a role's permission checkbox may be flipped. Unchecking only narrows the role, so
+ * only checking (adding or restoring access) is bounded by what the writer can grant.
+ */
+export function canTogglePermission(
+  access: DelegationAccess,
+  catalog: RbacCatalog,
+  key: string,
+  checked: boolean,
+) {
+  return checked || canGrantPermission(access, catalog, key);
+}
+
+/** Whether the writer holds every effective permission of a proposed role draft. */
+export function canGrantRoleDraft(
+  access: DelegationAccess,
+  catalog: RbacCatalog,
+  draft: RoleDraft,
+  currentKey?: string,
+) {
+  return (
+    access.isMasterAdmin ||
+    roleDraftPermissions(catalog, draft, currentKey).every((permission) =>
       access.permissions.includes(permission),
     )
   );
